@@ -33,10 +33,10 @@ def main() -> None:
                 raise SystemExit("--reset is only allowed while sends are restricted to the test inbox.")
             n = session.execute(
                 update(Match)
-                .where(Match.status.in_([MatchStatus.SENT, MatchStatus.ASKED, MatchStatus.DECLINED]))
+                .where(Match.status.in_([MatchStatus.SENT, MatchStatus.ASKED, MatchStatus.DECLINED, MatchStatus.EXPIRED]))
                 .values(
                     status=MatchStatus.APPROVED,
-                    a_gmail_thread_id=None, b_gmail_thread_id=None,
+                    asked_at=None, a_gmail_thread_id=None, b_gmail_thread_id=None,
                     a_answer=None, b_answer=None,
                     a_last_message_id=None, b_last_message_id=None,
                 )

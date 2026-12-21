@@ -56,7 +56,7 @@ def main() -> None:
             print(f"Started. gmail thread: {thread.gmail_thread_id}")
         else:
             results = tick(session, timeout_hours=args.timeout_hours)
-            results += process_intro_replies(session)
+            results += process_intro_replies(session, timeout_hours=args.timeout_hours)
             print("\n".join(results) or "Nothing to do.")
 
 

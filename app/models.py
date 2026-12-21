@@ -20,6 +20,7 @@ class MatchStatus(StrEnum):
     SENT = "sent"  # the two were introduced
     DECLINED = "declined"  # one of the two said no
     REJECTED = "rejected"  # William said no
+    EXPIRED = "expired"  # asked, but not answered in time
 
 
 class CloseReason(StrEnum):
@@ -125,6 +126,7 @@ class Match(Base, TimestampMixin):
     )
 
     # Only used when intro_mode is "separate": one ask thread per side.
+    asked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)  # the clock for expiry
     a_gmail_thread_id: Mapped[str | None]
     b_gmail_thread_id: Mapped[str | None]
     a_answer: Mapped[str | None]  # "yes" or "no"

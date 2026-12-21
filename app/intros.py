@@ -6,11 +6,13 @@ The model writes only the lines saying why, addressed to whoever is reading.
 shared:   one email to both.                         approved -> sent
 separate: ask each side, and share addresses only    approved -> asked -> sent
           when BOTH say yes.                                            -> declined
+          An ask left unanswered past the timeout.                      -> expired
 Model calls: one per email for those lines, and one per reply to an ask.
 """
 
 import logging
 import re
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from pydantic import BaseModel
@@ -135,6 +137,7 @@ def send_intros(session: Session, mode: str | None = None) -> list[Match]:
                     setattr(match, f"{side}_gmail_thread_id", result.thread_id)
                     session.commit()
                 match.status = MatchStatus.ASKED
+                match.asked_at = datetime.now(UTC)
             session.commit()  # one at a time, so a later failure can't resend this one
             sent.append(match)
         except Exception:
@@ -202,8 +205,18 @@ def _read_answer(match: Match, side: str) -> None:
         send_reply(getattr(match, f"{side}_gmail_thread_id"), NUDGE)
 
 
-def process_intro_replies(session: Session) -> list[str]:
-    """Read answers to asks. Introduce when both said yes; close once both answered otherwise."""
+def _tell_the_willing(match: Match) -> None:
+    for side in "ab":
+        if getattr(match, f"{side}_answer") == "yes":
+            send_reply(getattr(match, f"{side}_gmail_thread_id"), NOT_THIS_TIME)
+
+
+def process_intro_replies(
+    session: Session, now: datetime | None = None, timeout_hours: float | None = None
+) -> list[str]:
+    """Read answers to asks. Introduce when both said yes; close once both answered
+    otherwise, or when the timeout passes. Replies are read before expiring."""
+    hours = settings.thread_timeout_hours if timeout_hours is None else timeout_hours
     results = []
     asked = session.scalars(select(Match).where(Match.status == MatchStatus.ASKED)).all()
     for match in asked:
@@ -218,11 +231,13 @@ def process_intro_replies(session: Session) -> list[str]:
                 match.status = MatchStatus.SENT
                 results.append(f"{label}: introduced")
             elif None not in answers:
-                for side in "ab":
-                    if getattr(match, f"{side}_answer") == "yes":
-                        send_reply(getattr(match, f"{side}_gmail_thread_id"), NOT_THIS_TIME)
+                _tell_the_willing(match)
                 match.status = MatchStatus.DECLINED
                 results.append(f"{label}: declined")
+            elif match.asked_at and (now or datetime.now(UTC)) - match.asked_at > timedelta(hours=hours):
+                _tell_the_willing(match)
+                match.status = MatchStatus.EXPIRED
+                results.append(f"{label}: expired")
             session.commit()
         except Exception:
             log.exception("Intro replies failed for %s", label)

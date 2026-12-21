@@ -213,3 +213,17 @@ def test_an_unclear_reply_gets_exactly_one_nudge(session, outbox, asked, monkeyp
     monkeypatch.setattr(intros, "get_thread", thread_with_earlier_nudge)
     intros.process_intro_replies(session)
     assert replies.notes == ["t1"] and m.a_answer is None
+
+
+def test_an_unanswered_ask_expires_and_the_yes_side_is_told(session, outbox, asked):
+    m, replies = asked
+    replies.by_thread["t1"] = "yes"
+    assert intros.process_intro_replies(session) == []  # still inside the window
+    assert intros.process_intro_replies(session, timeout_hours=0) == ["a X + b Y: expired"]
+    assert m.status == "expired" and replies.notes == ["t1"] and outbox == []
+
+
+def test_replies_are_read_before_expiring(session, outbox, asked):
+    m, replies = asked
+    replies.by_thread.update(t1="yes", t2="yes")
+    assert intros.process_intro_replies(session, timeout_hours=0) == ["a X + b Y: introduced"]
