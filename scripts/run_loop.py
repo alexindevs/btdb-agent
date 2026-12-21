@@ -15,6 +15,7 @@ import sys
 from sqlalchemy import select
 
 from app.db import SessionLocal
+from app.intros import process_intro_replies
 from app.loop import CannotStart, start_thread, tick
 from app.models import Member, Need, Offer, Thread
 
@@ -55,6 +56,7 @@ def main() -> None:
             print(f"Started. gmail thread: {thread.gmail_thread_id}")
         else:
             results = tick(session, timeout_hours=args.timeout_hours)
+            results += process_intro_replies(session)
             print("\n".join(results) or "Nothing to do.")
 
 

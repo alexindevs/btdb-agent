@@ -108,7 +108,7 @@ _CHAR_FIXES = {
 }
 
 
-def _clean(text: str) -> str:
+def clean_text(text: str) -> str:
     """Plain ASCII-ish punctuation, no em dashes, no model-written sign-off noise."""
     for bad, good in _CHAR_FIXES.items():
         text = text.replace(bad, good)
@@ -156,12 +156,12 @@ def write_email(
             ),
         },
     ]
-    text = _clean(complete_text(messages))
+    text = clean_text(complete_text(messages))
     if kind in ("opening", "followup") and "?" not in text:
         retry = [*messages, {"role": "assistant", "content": text}, {
             "role": "user", "content": "That email has no question. Rewrite it so it ends with one clear question.",
         }]
-        text = _clean(complete_text(retry))
+        text = clean_text(complete_text(retry))
     if kind == "opening":
         return text  # it already introduced itself, so no sign-off
     return f"{text}\n\nLagrange\nBartime Debrief"

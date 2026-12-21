@@ -4,6 +4,8 @@ version = "0.1.0"
 requires-python = ">=3.13"
 dependencies = [
     "alembic>=1.20.1",
+    "apscheduler>=3.11.4",
+    "fastapi[standard]>=0.168.3",
     "google-api-python-client>=2.204.1",
     "google-auth-oauthlib>=1.6.0",
     "openai>=3.74.1",

@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import SecretStr
 
@@ -20,6 +22,12 @@ class Settings(BaseSettings):
     # True: new matches are created already approved and go out without review.
     # False: they start pending, and William approves them.
     auto_approve: bool = True
+    # shared: one intro email with both people on it.
+    # separate: one note to each, no addresses, asking if they want the intro.
+    intro_mode: Literal["shared", "separate"] = "shared"
+    # Scheduler (app/main.py): how often to check for replies, and to match + send intros.
+    poll_minutes: float = 2
+    matching_hours: float = 24
     # Max agent emails per thread, counting the opening email and the final
     # sign-off. 6 = five questions plus a goodbye.
     thread_turn_cap: int = 6

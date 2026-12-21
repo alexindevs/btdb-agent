@@ -16,7 +16,9 @@ class ThreadStatus(StrEnum):
 class MatchStatus(StrEnum):
     PENDING = "pending"  # waiting for William's approval
     APPROVED = "approved"  # cleared to send
-    SENT = "sent"  # intro emails went out
+    ASKED = "asked"  # each side was asked; waiting for both answers
+    SENT = "sent"  # the two were introduced
+    DECLINED = "declined"  # one of the two said no
     REJECTED = "rejected"  # William said no
 
 
@@ -122,5 +124,15 @@ class Match(Base, TimestampMixin):
         default=MatchStatus.PENDING, server_default=MatchStatus.PENDING
     )
 
+    # Only used when intro_mode is "separate": one ask thread per side.
+    a_gmail_thread_id: Mapped[str | None]
+    b_gmail_thread_id: Mapped[str | None]
+    a_answer: Mapped[str | None]  # "yes" or "no"
+    b_answer: Mapped[str | None]
+    a_last_message_id: Mapped[str | None]  # so a reply is classified once
+    b_last_message_id: Mapped[str | None]
+
     member_a: Mapped[Member] = relationship(foreign_keys=[member_a_id])
     member_b: Mapped[Member] = relationship(foreign_keys=[member_b_id])
+    need: Mapped["Need"] = relationship()
+    offer: Mapped["Offer"] = relationship()

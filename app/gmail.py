@@ -3,7 +3,7 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.message import EmailMessage
-from email.utils import formataddr, parseaddr
+from email.utils import formataddr, getaddresses, parseaddr
 from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
@@ -40,7 +40,7 @@ def load_credentials() -> Credentials:
 
 def get_service():
     """A Gmail API client. Call authorize() once first to create token.json."""
-    return build("gmail", "v1", credentials=load_credentials())
+    return build("gmail", "v1", credentials=load_credentials(), cache_discovery=False)
 
 
 # ---------------------------------------------------------------------------
@@ -82,7 +82,9 @@ def _check_recipient(to: str) -> None:
         return
     if not settings.test_inbox:
         raise RuntimeError("TEST_INBOX is not set; refusing to send.")
-    if _base_address(to) != _base_address(settings.test_inbox):
+    addresses = [address for _, address in getaddresses([to])]
+    allowed = _base_address(settings.test_inbox)
+    if not addresses or any(_base_address(a) != allowed for a in addresses):
         raise RuntimeError(f"Refusing to send to {to}: not the test inbox.")
 
 
@@ -140,8 +142,9 @@ def _send(msg: EmailMessage, thread_id: str | None) -> Sent:
     return Sent(message_id=sent["id"], thread_id=sent["threadId"])
 
 
-def send_new(to: str, subject: str, body: str) -> Sent:
-    """Start a new thread."""
+def send_new(to: str | list[str], subject: str, body: str) -> Sent:
+    """Start a new thread. A list of addresses puts them all on one email."""
+    to = to if isinstance(to, str) else ", ".join(to)
     _check_recipient(to)
     msg = EmailMessage()
     msg["From"] = formataddr((settings.sender_name, my_address()))
