@@ -72,3 +72,17 @@ def complete[T: BaseModel](messages: list[dict], schema: type[T]) -> T:
                     ),
                 },
             ]
+
+
+def complete_text(messages: list[dict], temperature: float = 0.9) -> str:
+    """Plain-prose reply, for writing emails. No JSON mode and no schema.
+
+    A higher temperature gives more varied phrasing across emails.
+    """
+    response = client.chat.completions.create(
+        model=settings.llm_model, messages=messages, temperature=temperature
+    )
+    text = (response.choices[0].message.content or "").strip()
+    if not text:
+        raise ValueError("The model returned an empty reply.")
+    return text
