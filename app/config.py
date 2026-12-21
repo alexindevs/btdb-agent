@@ -13,6 +13,11 @@ class Settings(BaseSettings):
     # While True, gmail.py refuses to send to anything except test_inbox
     # (plus-addresses included). Set False only when William goes live.
     restrict_to_test_inbox: bool = True
+    # Max agent emails per thread, counting the opening email and the final
+    # sign-off. 6 = five questions plus a goodbye.
+    thread_turn_cap: int = 6
+    # Close a thread if the member hasn't replied within this many hours.
+    thread_timeout_hours: float = 12
     
     model_config=SettingsConfigDict(env_file=".env", extra="ignore")
 

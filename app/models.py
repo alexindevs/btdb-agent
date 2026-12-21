@@ -1,7 +1,23 @@
+from datetime import datetime
+from enum import StrEnum
+
 from sqlalchemy import ForeignKey, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.db import Base, TimestampMixin
+from app.db import Base, TimestampMixin, UTCDateTime
+
+
+class ThreadStatus(StrEnum):
+    NEW = "new"  # row exists, opening email not sent yet
+    AWAITING_REPLY = "awaiting_reply"  # we sent the last email
+    CLOSED = "closed"  # finished; the agent sends nothing more
+
+
+class CloseReason(StrEnum):
+    COMPLETE = "complete"  # we have what we need
+    DECLINED = "declined"  # the member said no
+    TURN_CAP = "turn_cap"  # hit the email limit without enough
+    TIMEOUT = "timeout"  # no reply in time
 
 
 class Member(Base, TimestampMixin):
@@ -17,6 +33,9 @@ class Member(Base, TimestampMixin):
         back_populates="member", cascade="all, delete-orphan"
     )
     offers: Mapped[list["Offer"]] = relationship(
+        back_populates="member", cascade="all, delete-orphan"
+    )
+    threads: Mapped[list["Thread"]] = relationship(
         back_populates="member", cascade="all, delete-orphan"
     )
 
@@ -45,3 +64,25 @@ class Offer(Base, TimestampMixin):
     status: Mapped[str] = mapped_column(default="open", server_default="open")
 
     member: Mapped[Member] = relationship(back_populates="offers")
+
+
+class Thread(Base, TimestampMixin):
+    """One email conversation with one member. Plain state machine, see app/threads.py."""
+
+    __tablename__ = "threads"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    member_id: Mapped[int] = mapped_column(ForeignKey("members.id"), index=True)
+    # Null until the opening email is sent. Replies are matched to a thread by
+    # this, because they arrive from your main address, not the plus-address.
+    gmail_thread_id: Mapped[str | None] = mapped_column(unique=True)
+    status: Mapped[str] = mapped_column(
+        default=ThreadStatus.NEW, server_default=ThreadStatus.NEW
+    )
+    agent_turns: Mapped[int] = mapped_column(default=0, server_default="0")
+    last_agent_email_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    close_reason: Mapped[str | None]
+    # Newest member message already handled, so a reply is never answered twice.
+    last_processed_message_id: Mapped[str | None]
+
+    member: Mapped[Member] = relationship(back_populates="threads")
