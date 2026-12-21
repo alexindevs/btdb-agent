@@ -2,16 +2,15 @@
 
 Run:  uv run python -m scripts.seed
 
-Creates missing tables and any seed member not already present (matched by
-email). Existing rows are left alone. Remove them with scripts.unseed.
+Needs a migrated database (uv run alembic upgrade head). Creates any seed
+member not already present (matched by email). Existing rows are left alone. Remove them with scripts.unseed.
 Needs TEST_INBOX in .env; each member gets a plus-address of it.
 """
 
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 
-from app import models  # noqa: F401  (registers the tables on Base)
 from app.config import settings
-from app.db import Base, SessionLocal, engine
+from app.db import SessionLocal, engine
 from app.models import Member, Need, Offer
 
 # slug -> member. A pair is (the member with the need, the member with the offer).
@@ -171,7 +170,8 @@ def seed_emails() -> list[str]:
 
 def main() -> None:
     seed_emails()  # fail fast if TEST_INBOX is missing, before touching the DB
-    Base.metadata.create_all(engine)  # only creates tables that are missing
+    if not inspect(engine).has_table("members"):
+        raise SystemExit("No tables yet. Run: uv run alembic upgrade head")
 
     created = skipped = 0
     with SessionLocal() as session:
