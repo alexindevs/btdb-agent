@@ -1,7 +1,7 @@
 from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import ForeignKey, Text
+from sqlalchemy import CheckConstraint, ForeignKey, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base, TimestampMixin, UTCDateTime
@@ -11,6 +11,13 @@ class ThreadStatus(StrEnum):
     NEW = "new"  # row exists, opening email not sent yet
     AWAITING_REPLY = "awaiting_reply"  # we sent the last email
     CLOSED = "closed"  # finished; the agent sends nothing more
+
+
+class MatchStatus(StrEnum):
+    PENDING = "pending"  # waiting for William's approval
+    APPROVED = "approved"  # cleared to send
+    SENT = "sent"  # intro emails went out
+    REJECTED = "rejected"  # William said no
 
 
 class CloseReason(StrEnum):
@@ -88,3 +95,32 @@ class Thread(Base, TimestampMixin):
     last_processed_message_id: Mapped[str | None]
 
     member: Mapped[Member] = relationship(back_populates="threads")
+
+
+class Match(Base, TimestampMixin):
+    """Two members who should meet. One row per pair, ever.
+
+    The pair is stored with the lower member id first, and the unique
+    constraint on it is what stops us introducing the same two people twice.
+    """
+
+    __tablename__ = "matches"
+    __table_args__ = (
+        UniqueConstraint("member_a_id", "member_b_id", name="uq_matches_pair"),
+        CheckConstraint("member_a_id < member_b_id", name="ck_matches_pair_order"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    member_a_id: Mapped[int] = mapped_column(ForeignKey("members.id"), index=True)
+    member_b_id: Mapped[int] = mapped_column(ForeignKey("members.id"), index=True)
+    # The need and the offer the match rests on. They belong to different members.
+    need_id: Mapped[int] = mapped_column(ForeignKey("needs.id"))
+    offer_id: Mapped[int] = mapped_column(ForeignKey("offers.id"))
+    score: Mapped[int]  # 0 to 100
+    reason: Mapped[str] = mapped_column(Text)  # built from needs and offers only
+    status: Mapped[str] = mapped_column(
+        default=MatchStatus.PENDING, server_default=MatchStatus.PENDING
+    )
+
+    member_a: Mapped[Member] = relationship(foreign_keys=[member_a_id])
+    member_b: Mapped[Member] = relationship(foreign_keys=[member_b_id])

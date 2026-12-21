@@ -16,7 +16,9 @@ client = OpenAI(
 )
 
 
-def complete[T: BaseModel](messages: list[dict], schema: type[T]) -> T:
+def complete[T: BaseModel](
+    messages: list[dict], schema: type[T], temperature: float | None = None
+) -> T:
     """Send messages to the model and return a validated `schema` instance.
 
     This function adds a system message with the JSON Schema (which also
@@ -40,6 +42,7 @@ def complete[T: BaseModel](messages: list[dict], schema: type[T]) -> T:
                 model=settings.llm_model,
                 messages=convo,
                 response_format={"type": "json_object"},
+                **({} if temperature is None else {"temperature": temperature}),
             )
         except BadRequestError as e:
             # The provider rejected the generation itself as invalid JSON, so

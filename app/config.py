@@ -15,6 +15,11 @@ class Settings(BaseSettings):
     restrict_to_test_inbox: bool = True
     # Shown as the sender's name in members' inboxes.
     sender_name: str = "Lagrange (Bartime Debrief)"
+    # Loop 2. Matches below the threshold are never saved, so never emailed.
+    match_score_threshold: int = 70
+    # True: new matches are created already approved and go out without review.
+    # False: they start pending, and William approves them.
+    auto_approve: bool = True
     # Max agent emails per thread, counting the opening email and the final
     # sign-off. 6 = five questions plus a goodbye.
     thread_turn_cap: int = 6

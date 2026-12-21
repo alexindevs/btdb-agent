@@ -7,13 +7,9 @@ import itertools
 from datetime import UTC, datetime
 
 import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from app import loop
 from app.agent import Analysis
-from app.db import Base
 from app.gmail import EmailMsg, Sent
 from app.models import Member, Need, Offer
 
@@ -76,14 +72,6 @@ def world(monkeypatch):
     for name in ("send_new", "send_reply", "get_thread", "analyze", "write_email"):
         monkeypatch.setattr(loop, name, getattr(w, name))
     return w
-
-
-@pytest.fixture
-def session():
-    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    Base.metadata.create_all(engine)
-    with sessionmaker(engine, expire_on_commit=False)() as s:
-        yield s
 
 
 @pytest.fixture
