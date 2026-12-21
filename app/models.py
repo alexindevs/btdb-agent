@@ -17,10 +17,12 @@ class MatchStatus(StrEnum):
     PENDING = "pending"  # waiting for William's approval
     APPROVED = "approved"  # cleared to send
     ASKED = "asked"  # each side was asked; waiting for both answers
+    SCHEDULING = "scheduling"  # both said yes; agreeing a time before introducing them
     SENT = "sent"  # the two were introduced
     DECLINED = "declined"  # one of the two said no
     REJECTED = "rejected"  # William said no
     EXPIRED = "expired"  # asked, but not answered in time
+    CANCELLED = "cancelled"  # introduced, then one of them called the meeting off
 
 
 class CloseReason(StrEnum):
@@ -37,9 +39,15 @@ class Member(Base, TimestampMixin):
     name: Mapped[str]
     email: Mapped[str] = mapped_column(unique=True)
     headline: Mapped[str]
+    pronouns: Mapped[str | None]  # "she/her", "he/him", ...; None when they haven't said
     bio: Mapped[str] = mapped_column(Text)
     # Set when a member declines. start_thread refuses opted-out members.
     opted_out: Mapped[bool] = mapped_column(default=False, server_default="0")
+
+    @property
+    def described(self) -> str:
+        """Name with pronouns, for prompts, so the model never has to guess."""
+        return f"{self.name} ({self.pronouns or 'pronouns unknown: use the name or they'})"
 
     needs: Mapped[list["Need"]] = relationship(
         back_populates="member", cascade="all, delete-orphan"
@@ -50,6 +58,20 @@ class Member(Base, TimestampMixin):
     threads: Mapped[list["Thread"]] = relationship(
         back_populates="member", cascade="all, delete-orphan"
     )
+    links: Mapped[list["MemberLink"]] = relationship(cascade="all, delete-orphan", order_by="MemberLink.id")
+
+
+class MemberLink(Base, TimestampMixin):
+    """A profile, portfolio or project of a member's."""
+
+    __tablename__ = "member_links"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    member_id: Mapped[int] = mapped_column(ForeignKey("members.id"), index=True)
+    label: Mapped[str]  # "LinkedIn", "Portfolio", "Project: ..."
+    url: Mapped[str]
+    # Only links the member agreed to are ever shown to other members.
+    shareable: Mapped[bool] = mapped_column(default=False, server_default="0")
 
 
 class Need(Base, TimestampMixin):
@@ -94,6 +116,7 @@ class Thread(Base, TimestampMixin):
     agent_turns: Mapped[int] = mapped_column(default=0, server_default="0")
     last_agent_email_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     close_reason: Mapped[str | None]
+    closed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     # Newest member message already handled, so a reply is never answered twice.
     last_processed_message_id: Mapped[str | None]
 
@@ -134,7 +157,77 @@ class Match(Base, TimestampMixin):
     a_last_message_id: Mapped[str | None]  # so a reply is classified once
     b_last_message_id: Mapped[str | None]
 
+    # Agreeing when and how to meet. See app/meetings.py.
+    waiting_on: Mapped[str | None]  # "a" or "b": whose answer we need
+    proposed_by: Mapped[str | None]  # whose time is on the table
+    meeting_time: Mapped[str | None]  # in their words, e.g. "Tue 23 Dec, 3pm"
+    meeting_mode: Mapped[str | None]  # "online" or "in_person"
+    meeting_place: Mapped[str | None]
+    meeting_start: Mapped[str | None]  # "2026-12-22T15:00", local time, once it is exact
+    # The introduction email both are on. Read only so Lagrange can answer when named.
+    intro_thread_id: Mapped[str | None]
+    intro_last_message_id: Mapped[str | None]
+    intro_active_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    calendar_event_id: Mapped[str | None]
+    # A new time one of them asked for, waiting for the other to agree.
+    move_time: Mapped[str | None]
+    move_start: Mapped[str | None]
+    move_side: Mapped[str | None]  # "a" or "b"; None if we couldn't tell who asked
+    move_asked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    reminded: Mapped[bool] = mapped_column(default=False, server_default="0")
+
     member_a: Mapped[Member] = relationship(foreign_keys=[member_a_id])
     member_b: Mapped[Member] = relationship(foreign_keys=[member_b_id])
     need: Mapped["Need"] = relationship()
     offer: Mapped["Offer"] = relationship()
+
+
+class Digest(Base, TimestampMixin):
+    """One email to one member, listing people to meet and resources."""
+
+    __tablename__ = "digests"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    member_id: Mapped[int] = mapped_column(ForeignKey("members.id"), index=True)
+    gmail_thread_id: Mapped[str] = mapped_column(unique=True)
+    sent_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    closed: Mapped[bool] = mapped_column(default=False, server_default="0")  # no longer blocks a new digest
+    settled_at: Mapped[datetime | None] = mapped_column(UTCDateTime)  # nothing left to decide
+    clarified: Mapped[bool] = mapped_column(default=False, server_default="0")  # asked once already
+    last_message_id: Mapped[str | None]  # so a reply is read once
+
+    member: Mapped[Member] = relationship()
+    items: Mapped[list["DigestItem"]] = relationship(
+        back_populates="digest", cascade="all, delete-orphan", order_by="DigestItem.position"
+    )
+
+
+class DigestItem(Base, TimestampMixin):
+    """One thing a digest offered: an introduction (match_id) or a resource (knowledge_id)."""
+
+    __tablename__ = "digest_items"
+    __table_args__ = (
+        CheckConstraint("(match_id IS NULL) != (knowledge_id IS NULL)", name="ck_digest_items_one_kind"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    digest_id: Mapped[int] = mapped_column(ForeignKey("digests.id"), index=True)
+    position: Mapped[int]  # order in the email, from 1
+    match_id: Mapped[int | None] = mapped_column(ForeignKey("matches.id"))
+    knowledge_id: Mapped[str | None]
+    title: Mapped[str]  # the person's name or the resource's title
+    response: Mapped[str | None]  # "yes"/"no": wants to meet them, or found it helpful
+
+    digest: Mapped[Digest] = relationship(back_populates="items")
+
+
+class MemberNote(Base, TimestampMixin):
+    """Something a member told us in reply to a digest."""
+
+    __tablename__ = "member_notes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    member_id: Mapped[int] = mapped_column(ForeignKey("members.id"), index=True)
+    digest_id: Mapped[int] = mapped_column(ForeignKey("digests.id"))
+    kind: Mapped[str]  # progress or wanted_resource
+    text: Mapped[str] = mapped_column(Text)

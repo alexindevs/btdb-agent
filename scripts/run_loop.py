@@ -3,6 +3,8 @@
   uv run python -m scripts.run_loop start "Tola Adebayo"   # send the opening email
   uv run python -m scripts.run_loop tick                    # answer replies, close silent threads
   uv run python -m scripts.run_loop tick --timeout-hours 0  # treat every silent thread as timed out
+  uv run python -m scripts.run_loop check-in                # start with the next member(s) due
+  uv run python -m scripts.run_loop due                     # who is due; no model calls
   uv run python -m scripts.run_loop status                  # threads, needs and offers
 
 Sends real email, but only to plus-addresses of TEST_INBOX (enforced in app/gmail.py).
@@ -16,7 +18,7 @@ from sqlalchemy import select
 
 from app.db import SessionLocal
 from app.intros import process_intro_replies
-from app.loop import CannotStart, start_thread, tick
+from app.loop import CannotStart, check_in, due_for_check_in, start_thread, tick
 from app.models import Member, Need, Offer, Thread
 
 
@@ -40,6 +42,8 @@ def main() -> None:
     tick_p = sub.add_parser("tick")
     tick_p.add_argument("--timeout-hours", type=float, default=None)
     sub.add_parser("status")
+    sub.add_parser("check-in")
+    sub.add_parser("due")
     args = parser.parse_args()
 
     if args.cmd == "status":
@@ -47,7 +51,11 @@ def main() -> None:
         return
 
     with SessionLocal() as session:
-        if args.cmd == "start":
+        if args.cmd == "due":
+            print("\n".join(m.name for m in due_for_check_in(session)) or "Nobody is due.")
+        elif args.cmd == "check-in":
+            print("\n".join(check_in(session)) or "Nobody is due.")
+        elif args.cmd == "start":
             member = session.scalars(select(Member).where(Member.name == args.name)).one()
             try:
                 thread = start_thread(session, member)

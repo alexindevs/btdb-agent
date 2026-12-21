@@ -16,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.llm import complete
+from app.llm import complete, report
 from app.models import Match, MatchStatus, Member, Need, Offer
 
 log = logging.getLogger(__name__)
@@ -58,7 +58,7 @@ Score each candidate from 0 to 100:
 
 Respect every limit an offer states, such as "only X" or "not Y": a need outside that limit scores below 40, even if the topic sounds close. Do not reward shared keywords. Check the kind of help, the level, the sector and whether the person is actually available to give it. For example, someone who wants a full-time marketing hire is not a fit for someone offering weekend mentoring.
 
-Return at most 5 candidates, best first, and only people you would genuinely consider. Use only the ids shown. Each candidate names one need and one offer, and they must belong to different people: ME and the candidate. The reason is one plain sentence on why these two should meet, using only their stated needs and offers. Refer to people by their names, never by member numbers or ids. Do not guess anyone's gender: use their name or "they". No flattery."""
+Return at most 5 candidates, best first, and only people you would genuinely consider. Use only the ids shown. Each candidate names one need and one offer, and they must belong to different people: ME and the candidate. The reason is one plain sentence on why these two should meet, using only their stated needs and offers. Refer to people by their names, never by member numbers or ids. Use the pronouns shown beside each name, and their name or "they" where none are shown. No flattery."""
 
 
 @dataclass
@@ -88,7 +88,7 @@ def build_pool(session: Session) -> Pool:
 
 
 def _describe(member: Member, pool: Pool) -> str:
-    lines = [f"Member {member.id}: {member.name}, {member.headline}"]
+    lines = [f"Member {member.id}: {member.described}, {member.headline}"]
     lines += [f"  need {n.id}: {n.description}" for n in pool.needs.values() if n.member_id == member.id]
     lines += [f"  offer {o.id}: {o.description}" for o in pool.offers.values() if o.member_id == member.id]
     return "\n".join(lines)
@@ -106,6 +106,12 @@ def rank_member(me: Member, pool: Pool) -> list[Candidate]:
     valid = []
     for c in ranking.candidates[:MAX_CANDIDATES]:
         need, offer = pool.needs.get(c.need_id), pool.offers.get(c.offer_id)
+        if need and offer and c.member_id == me.id:
+            # Small models often put ME's id here. The need and offer already
+            # say who the other person is, so read it from them.
+            others = {need.member_id, offer.member_id} - {me.id}
+            if len(others) == 1:
+                c.member_id = others.pop()
         if (
             c.member_id == me.id
             or c.member_id not in pool.members
@@ -127,7 +133,7 @@ def rank_all(session: Session) -> list[ScoredPair]:
         try:
             candidates = rank_member(me, pool)
         except Exception:
-            log.exception("Ranking failed for member %s; skipping them this run", me.id)
+            report(log, "Ranking failed for member %s; skipping them this run", me.id)
             continue
         for c in candidates:
             a, b = sorted((me.id, c.member_id))
@@ -153,7 +159,11 @@ def persist_matches(
         if p.score < threshold:
             break
         if (p.member_a_id, p.member_b_id) in existing:
-            continue  # already matched or introduced
+            # Any existing row blocks the pair for good, including a declined or
+            # expired one. TODO (production): "no" may only mean bad timing. Allow a
+            # declined or expired pair again after a few months, or when one of them
+            # posts a new need the other can meet. Product call for William.
+            continue
         match = Match(
             member_a_id=p.member_a_id,
             member_b_id=p.member_b_id,

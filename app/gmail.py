@@ -15,8 +15,12 @@ from googleapiclient.discovery import build
 
 from app.config import settings
 
-# gmail.modify covers read, send and labels. One scope is enough.
-SCOPES = ["https://www.googleapis.com/auth/gmail.modify"]
+# gmail.modify covers read, send and labels; calendar.events creates the invites.
+# Adding a scope means signing in again: uv run python -m scripts.gmail_auth
+SCOPES = [
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://www.googleapis.com/auth/calendar.events",
+]
 CREDENTIALS_PATH = Path("credentials.json")  # downloaded from Google Cloud
 TOKEN_PATH = Path("token.json")  # written by authorize(); holds the refresh token
 
@@ -31,7 +35,9 @@ def authorize() -> Credentials:
 
 def load_credentials() -> Credentials:
     """Load token.json, refreshing the access token if it has expired."""
-    creds = Credentials.from_authorized_user_file(str(TOKEN_PATH), SCOPES)
+    # No scopes passed: use the ones the token was granted. Asking for more on
+    # refresh fails, which would stop email too until someone signed in again.
+    creds = Credentials.from_authorized_user_file(str(TOKEN_PATH))
     if creds.expired and creds.refresh_token:
         creds.refresh(Request())
         TOKEN_PATH.write_text(creds.to_json())
@@ -154,13 +160,13 @@ def send_new(to: str | list[str], subject: str, body: str) -> Sent:
     return _send(msg, thread_id=None)
 
 
-def send_reply(thread_id: str, body: str) -> Sent:
-    """Reply inside an existing thread, to whoever last wrote to us."""
+def send_reply(thread_id: str, body: str, to: list[str] | None = None) -> Sent:
+    """Reply inside an existing thread: to whoever last wrote to us, or to `to`."""
     thread = get_thread(thread_id)
     incoming = [m for m in thread if not m.from_me]
     if not incoming:
         raise ValueError("Nobody has written in this thread yet; nothing to reply to.")
-    to = incoming[-1].sender
+    to = ", ".join(to) if to else incoming[-1].sender
     _check_recipient(to)
 
     subject = thread[0].subject

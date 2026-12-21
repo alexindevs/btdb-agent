@@ -51,3 +51,12 @@ def is_timed_out(
 def close(thread: Thread, reason: CloseReason) -> None:
     _move(thread, ThreadStatus.CLOSED)
     thread.close_reason = reason
+    thread.closed_at = datetime.now(UTC)
+
+
+def reopen(thread: Thread) -> None:
+    """The one way out of closed: the member wrote again soon after."""
+    if thread.status != ThreadStatus.CLOSED:
+        raise ValueError(f"Only a closed thread can reopen, not {thread.status}")
+    thread.status = ThreadStatus.AWAITING_REPLY
+    thread.close_reason = thread.closed_at = None

@@ -3,6 +3,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.config import settings
 from app.db import Base
 
 
@@ -13,3 +14,9 @@ def session():
     Base.metadata.create_all(engine)
     with sessionmaker(engine, expire_on_commit=False)() as s:
         yield s
+
+
+@pytest.fixture(autouse=True)
+def temporary_knowledge_base(tmp_path, monkeypatch):
+    """Tests never touch the real knowledge base."""
+    monkeypatch.setattr(settings, "knowledge_path", str(tmp_path / "chroma"))

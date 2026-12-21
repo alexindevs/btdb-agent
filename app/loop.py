@@ -23,14 +23,18 @@ Gmail has no native idempotency key, so the lookup is what makes it safe.
 """
 
 import logging
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import threads
 from app.agent import Analysis, Kind, analyze, write_email
+from app.config import settings
 from app.gmail import EmailMsg, get_thread, send_new, send_reply
+from app.knowledge import own_entries
+from app.llm import report
+from app.waiting import send_holding_note, unread
 from app.models import CloseReason, Member, Need, Offer, Thread, ThreadStatus
 
 log = logging.getLogger(__name__)
@@ -59,21 +63,68 @@ def start_thread(session: Session, member: Member) -> Thread:
     return thread
 
 
+def due_for_check_in(session: Session, now: datetime | None = None) -> list[Member]:
+    """Who hasn't been asked lately: never asked first, then longest ago."""
+    cutoff = (now or datetime.now(UTC)) - timedelta(hours=settings.check_in_every_hours)
+    due = []
+    for member in session.scalars(select(Member).where(Member.opted_out.is_(False)).order_by(Member.id)):
+        if any(t.status != ThreadStatus.CLOSED for t in member.threads):
+            continue  # we're already talking
+        last = max((t.last_agent_email_at for t in member.threads if t.last_agent_email_at), default=None)
+        if last is None or last <= cutoff:
+            due.append((last or datetime.min.replace(tzinfo=UTC), member))
+    return [member for _, member in sorted(due, key=lambda pair: pair[0])]
+
+
+def check_in(session: Session, now: datetime | None = None) -> list[str]:
+    """Open a conversation with the next few members due (one model call each)."""
+    results = []
+    for member in due_for_check_in(session, now)[: settings.check_ins_per_run]:
+        name = member.name
+        try:
+            start_thread(session, member)
+            results.append(f"{name}: checked in")
+        except Exception:
+            report(log, "Check-in failed for %s", name)
+            session.rollback()
+            results.append(f"{name}: error")
+    return results
+
+
 def member_context(member: Member) -> list[str]:
-    """What we already know about the member from earlier, worded as their own words."""
-    lines = [f"They told us earlier that they need: {n.description}" for n in member.needs if n.status == "open"]
-    lines += [f"They told us earlier that they can offer: {o.description}" for o in member.offers if o.status == "open"]
+    """What an email may recall about the member, kept short on purpose.
+
+    Only the newest few of each, so the prompt doesn't grow with their history.
+    Private entries are about this member, so they may be quoted back to them.
+    """
+    needs = [n.description for n in member.needs if n.status == "open"][-2:]
+    offers = [o.description for o in member.offers if o.status == "open"][-2:]
+    entries = own_entries(member.id, limit=2)
+
+    lines = [f"They told us earlier that they need: {d}" for d in needs]
+    lines += [f"They told us earlier that they can offer: {d}" for d in offers]
+    lines += [f"{e.attribution} ({e.recorded_at}): {e.text}" for e in entries]
+    # Older notes may still mention these, so say plainly that they are over.
+    done = [n.description for n in member.needs if n.status == "closed"][-2:]
+    lines += [f"They have since told us this is sorted, so don't raise it as open: {d}" for d in done]
     return lines
 
 
-def _save_extraction(member: Member, analysis: Analysis) -> None:
+def save_extraction(member: Member, analysis) -> None:
     """Write what we learned into the needs and offers tables (status=open).
 
-    Skips exact repeats of what is already on file. A rephrased repeat still
-    gets through; a smarter merge can come later.
+    `analysis` is anything with `needs` and `offers` lists of strings.
+
+    Closes the ones they say no longer apply. An id that isn't theirs does nothing.
+    Skips exact repeats of what is open. A rephrased repeat still gets through;
+    a smarter merge can come later.
     """
-    have_needs = {n.description.strip().lower() for n in member.needs}
-    have_offers = {o.description.strip().lower() for o in member.offers}
+    for items, closed in ((member.needs, analysis.closed_needs), (member.offers, analysis.closed_offers)):
+        for item in items:
+            if item.id in closed:
+                item.status = "closed"
+    have_needs = {n.description.strip().lower() for n in member.needs if n.status == "open"}
+    have_offers = {o.description.strip().lower() for o in member.offers if o.status == "open"}
     for description in analysis.needs:
         if description.strip().lower() not in have_needs:
             member.needs.append(Need(description=description))
@@ -95,11 +146,11 @@ def _send(
     threads.record_agent_email(thread, sent.thread_id)
 
 
-def process_thread(session: Session, thread: Thread) -> str:
+def process_thread(session: Session, thread: Thread, reopened: bool = False) -> str:
     """Handle the newest member reply, if there is an unhandled one.
 
     Returns what happened: skipped, no_new_reply, replied, complete,
-    turn_cap or declined.
+    turn_cap, declined or noted (reopened, but nothing that wants an answer).
     """
     if thread.status != ThreadStatus.AWAITING_REPLY or not thread.gmail_thread_id:
         return "skipped"
@@ -115,18 +166,22 @@ def process_thread(session: Session, thread: Thread) -> str:
 
     if analysis.declined:
         # Keep what they told us earlier. Matching must skip opted-out members.
-        _save_extraction(member, analysis)
+        save_extraction(member, analysis)
         member.opted_out = True
         _send(thread, member, history, "decline")
         threads.close(thread, CloseReason.DECLINED)
         outcome = "declined"
+    elif reopened and not analysis.needs_reply:
+        save_extraction(member, analysis)
+        threads.close(thread, CloseReason.COMPLETE)
+        outcome = "noted"
     elif analysis.ready:
-        _save_extraction(member, analysis)
+        save_extraction(member, analysis)
         _send(thread, member, history, "closing")
         threads.close(thread, CloseReason.COMPLETE)
         outcome = "complete"
     elif threads.next_email_is_final(thread):
-        _save_extraction(member, analysis)  # keep whatever we did learn
+        save_extraction(member, analysis)  # keep whatever we did learn
         _send(thread, member, history, "closing")
         threads.close(thread, CloseReason.TURN_CAP)
         outcome = "turn_cap"
@@ -150,14 +205,47 @@ def close_if_stale(
 
     # If the member said something earlier, keep it. One model call, only then.
     history = get_thread(thread.gmail_thread_id)
+    if unread(history, thread.last_processed_message_id):
+        return False  # they answered; we just haven't got to it
     if any(not m.from_me for m in history):
         analysis = analyze(thread.member, history)
         if not analysis.declined:
-            _save_extraction(thread.member, analysis)
+            save_extraction(thread.member, analysis)
 
     threads.close(thread, CloseReason.TIMEOUT)
     session.commit()
     return True
+
+
+def _holding(thread: Thread) -> None:
+    """Tell someone who is still waiting that we have their message."""
+    try:
+        history = get_thread(thread.gmail_thread_id)
+        send_holding_note(history, thread.last_processed_message_id,
+                          lambda body: send_reply(thread.gmail_thread_id, body))
+    except Exception:
+        log.warning("Couldn't send a holding note", exc_info=True)
+
+
+def reopen_if_new(session: Session, thread: Thread) -> str | None:
+    """Reopen a recently finished thread if the member has written since."""
+    from_member = [m for m in get_thread(thread.gmail_thread_id) if not m.from_me]
+    if not from_member or from_member[-1].id == thread.last_processed_message_id:
+        return None
+    threads.reopen(thread)
+    session.commit()  # stays open if the model can't answer now, so it's retried
+    return process_thread(session, thread, reopened=True)
+
+
+def _recently_closed(session: Session, now: datetime) -> list[Thread]:
+    """Finished within the window. Not those who asked us to stop."""
+    stmt = select(Thread).join(Member).where(
+        Thread.status == ThreadStatus.CLOSED,
+        Thread.closed_at > now - timedelta(days=settings.reopen_days),
+        Thread.close_reason != CloseReason.DECLINED,
+        Member.opted_out.is_(False),
+    )
+    return list(session.scalars(stmt))
 
 
 def _open_threads(session: Session) -> list[Thread]:
@@ -176,13 +264,27 @@ def tick(
     One broken thread is logged and skipped, not allowed to stop the rest.
     """
     results = []
+    # Listed first, so a thread closed during this pass isn't read twice.
+    finished = _recently_closed(session, now or datetime.now(UTC))
     for thread in _open_threads(session):
         label = thread.member.name
         try:
             results.append(f"{label}: {process_thread(session, thread)}")
         except Exception:
-            log.exception("process_thread failed for %s", label)
+            report(log, "process_thread failed for %s", label)
             session.rollback()
+            _holding(thread)
+            results.append(f"{label}: error")
+
+    for thread in finished:
+        label = thread.member.name
+        try:
+            if outcome := reopen_if_new(session, thread):
+                results.append(f"{label}: reopened, {outcome}")
+        except Exception:
+            report(log, "reopen_if_new failed for %s", label)
+            session.rollback()
+            _holding(thread)
             results.append(f"{label}: error")
 
     for thread in _open_threads(session):
@@ -191,7 +293,7 @@ def tick(
             if close_if_stale(session, thread, now, timeout_hours):
                 results.append(f"{label}: timeout")
         except Exception:
-            log.exception("close_if_stale failed for %s", label)
+            report(log, "close_if_stale failed for %s", label)
             session.rollback()
             results.append(f"{label}: error")
     return results

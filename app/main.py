@@ -14,8 +14,10 @@ from fastapi import FastAPI
 
 from app.config import settings
 from app.db import SessionLocal
-from app.intros import process_intro_replies, send_intros
-from app.loop import tick
+from app.digest import process_digest_replies, send_digests
+from app.intro_threads import process_intro_threads
+from app.intros import process_intro_replies
+from app.loop import check_in, tick
 from app.matching import persist_matches, rank_all
 
 logging.basicConfig(level=logging.INFO)
@@ -30,14 +32,25 @@ def poll_job() -> None:
                 log.info("poll: %s", line)
         for line in process_intro_replies(session):
             log.info("intro: %s", line)
+        for line in process_digest_replies(session):
+            log.info("digest: %s", line)
+        for line in process_intro_threads(session):
+            log.info("introduction thread: %s", line)
 
 
 def matching_job() -> None:
-    """Loop 2: match, then send whatever is approved."""
+    """Loop 2: match, then send each member one digest."""
     with SessionLocal() as session:
         created = persist_matches(session, rank_all(session))
-        sent = send_intros(session)
-    log.info("matching: %d new matches, %d intros sent", len(created), len(sent))
+        sent = send_digests(session)
+    log.info("matching: %d new matches, %d digests sent", len(created), len(sent))
+
+
+def check_in_job() -> None:
+    """Ask whoever is due what they need and can offer now."""
+    with SessionLocal() as session:
+        for line in check_in(session):
+            log.info("check-in: %s", line)
 
 
 def build_scheduler() -> BackgroundScheduler:
@@ -47,6 +60,7 @@ def build_scheduler() -> BackgroundScheduler:
     options = {"max_instances": 1, "coalesce": True, "misfire_grace_time": None}
     scheduler.add_job(poll_job, "interval", minutes=settings.poll_minutes, id="poll", **options)
     scheduler.add_job(matching_job, "interval", hours=settings.matching_hours, id="matching", **options)
+    scheduler.add_job(check_in_job, "interval", hours=settings.check_in_job_hours, id="check_in", **options)
     return scheduler
 
 

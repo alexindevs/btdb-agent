@@ -4,14 +4,14 @@ Run:  uv run pytest
 """
 
 import itertools
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from app import loop
+from app import loop, threads
 from app.agent import Analysis
 from app.gmail import EmailMsg, Sent
-from app.models import Member, Need, Offer
+from app.models import CloseReason, Member, Need, Offer
 
 READY = Analysis(focus="building X", needs=["a cofounder"], offers=["intros"], enough=True)
 PARTIAL = Analysis(focus="building X", needs=["a cofounder"])
@@ -199,6 +199,7 @@ def test_known_needs_and_offers_are_passed_as_context(session, member, world):
     assert context == [
         "They told us earlier that they need: a cofounder",
         "They told us earlier that they can offer: freight intros",
+        "They have since told us this is sorted, so don't raise it as open: old thing",
     ]
     world.member_replies()
     world.analysis = PARTIAL
@@ -225,3 +226,40 @@ def test_confirming_what_is_on_file_does_not_duplicate_it(session, member, world
     loop.process_thread(session, t)
     assert len(member.needs) == 1
     assert [o.description for o in member.offers] == ["intros"]
+
+
+@pytest.mark.parametrize("needs_reply,days,expected", [(True, 1, True), (False, 1, True), (True, 4, False)])
+def test_a_finished_conversation_reopens_only_inside_the_window(session, member, world, needs_reply, days, expected):
+    t = loop.start_thread(session, member)
+    threads.close(t, CloseReason.COMPLETE)
+    session.commit()
+    world.member_replies()
+    world.analysis = PARTIAL.model_copy(update={"needs_reply": needs_reply})
+    sent_before = t.agent_turns
+    results = loop.tick(session, now=datetime.now(UTC) + timedelta(days=days))
+    assert bool(results) == expected
+    assert (t.agent_turns > sent_before) == (expected and needs_reply)
+
+
+def test_check_in_takes_one_member_at_a_time_and_again_after_two_days(session, member, world, monkeypatch):
+    ids = itertools.count()
+    monkeypatch.setattr(loop, "send_new", lambda to, subject, body: Sent(f"m{next(ids)}", f"g{next(ids)}"))
+    other = Member(name="Other Person", email="o@x.com", headline="h", bio="b")
+    session.add(other)
+    session.commit()
+    assert loop.check_in(session) == [f"{member.name}: checked in"]
+    assert loop.check_in(session) == ["Other Person: checked in"]
+    assert loop.check_in(session) == []  # both have an open conversation
+
+    for t in session.query(threads.Thread):
+        threads.close(t, CloseReason.TIMEOUT)
+    session.commit()
+    assert loop.check_in(session, now=datetime.now(UTC) + timedelta(hours=47)) == []
+    assert len(loop.due_for_check_in(session, now=datetime.now(UTC) + timedelta(hours=49))) == 2
+
+
+def test_a_thread_never_times_out_on_an_unhandled_reply(session, member, world):
+    t = loop.start_thread(session, member)
+    world.member_replies()
+    assert loop.close_if_stale(session, t, timeout_hours=0) is False
+    assert t.status == "awaiting_reply"

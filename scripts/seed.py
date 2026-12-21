@@ -1,9 +1,11 @@
-"""Load 12 fake members with needs and offers. Safe to run repeatedly.
+"""Load 13 fake members with needs and offers. Safe to run repeatedly.
 
 Run:  uv run python -m scripts.seed
 
 Needs a migrated database (uv run alembic upgrade head). Creates any seed
-member not already present (matched by email). Existing rows are left alone. Remove them with scripts.unseed.
+member not already present (matched by email), and adds any need or offer listed
+here that an existing seed member lacks. Nothing is edited or removed; use
+scripts.unseed for that.
 Needs TEST_INBOX in .env; each member gets a plus-address of it.
 """
 
@@ -11,10 +13,10 @@ from sqlalchemy import inspect, select
 
 from app.config import settings
 from app.db import SessionLocal, engine
-from app.models import Member, Need, Offer
+from app.models import Member, MemberLink, Need, Offer
 
 # slug -> member. A pair is (the member with the need, the member with the offer).
-# Milestone 4 checks that the matcher ranks these three at the top.
+# scripts.run_matching flags them, to check by eye that the matcher finds them.
 PLANTED_PAIRS = [
     ("tola", "chidi"),  # founder without a team  <->  engineering manager
     ("amaka", "segun"),  # first-time fundraiser   <->  angel investor
@@ -32,7 +34,9 @@ MEMBERS = [
         "needs": [
             "A technical cofounder or engineering lead to build the first version "
             "of a stock-and-delivery app for market traders. I have the customers "
-            "but nobody to build it."
+            "but nobody to build it.",
+            "A recruiter or talent person to help me find and assess my first engineers.",
+            "Someone to incorporate my company and draft a pilot agreement for traders.",
         ],
         "offers": [
             "Deep knowledge of Lagos freight and last-mile logistics, and intros "
@@ -61,7 +65,8 @@ MEMBERS = [
         "Has never raised money.",
         "needs": [
             "Introductions to seed-stage investors who back African healthtech, "
-            "and someone to review my pitch deck before I start raising."
+            "and someone to review my pitch deck before I start raising.",
+            "A platform to tell our founding story so that more clinics trust us.",
         ],
         "offers": ["Insight into how Nigerian clinics actually run and adopt software."],
     },
@@ -100,6 +105,17 @@ MEMBERS = [
         "offers": [
             "Mentoring for designers who want to move into product. I made that "
             "switch myself and have coached three people through it."
+        ],
+    },
+    {
+        "slug": "zainab",
+        "name": "Zainab Lawal",
+        "headline": "Talent partner for early-stage startups",
+        "bio": "Has recruited engineers and first hires for startups in Lagos for seven years.",
+        "needs": ["Early-stage founders who are about to make their first technical hires."],
+        "offers": [
+            "Help finding, assessing and hiring first engineers, including "
+            "writing the role and running interviews."
         ],
     },
     # ---- decoys: look related, are not a real fit ------------------------
@@ -155,6 +171,32 @@ MEMBERS = [
 ]
 
 
+# Invented work, on example.com so no link can point at a real person.
+# All seed members have agreed to share these.
+PROJECTS = {
+    "tola": "Trader interview notes", "chidi": "Offline-first field app", "amaka": "Clinic booking product",
+    "segun": "Portfolio companies", "ifeoma": "Design case studies", "bola": "Talks on product",
+    "femi": "Team hiring page", "emeka": "Bakery story", "yetunde": "Financial model templates",
+    "hauwa": "Community playbook", "dayo": "Podcast episodes", "rotimi": "Founder contract guides",
+    "zainab": "Hiring guides",
+}
+
+
+# The members are invented, and so are these.
+PRONOUNS = {
+    "tola": "she/her", "chidi": "he/him", "amaka": "she/her", "segun": "he/him", "ifeoma": "she/her",
+    "bola": "she/her", "femi": "he/him", "emeka": "he/him", "yetunde": "she/her", "hauwa": "she/her",
+    "dayo": "he/him", "rotimi": "he/him", "zainab": "she/her",
+}
+
+
+def seed_links(slug: str) -> list[tuple[str, str]]:
+    return [
+        ("LinkedIn", f"https://example.com/in/{slug}"),
+        (PROJECTS[slug], f"https://example.com/{slug}/work"),
+    ]
+
+
 def inbox_address(slug: str) -> str:
     """you@gmail.com + 'tola' -> you+tola@gmail.com"""
     if not settings.test_inbox:
@@ -173,12 +215,17 @@ def main() -> None:
     if not inspect(engine).has_table("members"):
         raise SystemExit("No tables yet. Run: uv run alembic upgrade head")
 
-    created = skipped = 0
+    created = skipped = topped_up = 0
     with SessionLocal() as session:
-        existing = set(session.scalars(select(Member.email)))
+        existing = {m.email: m for m in session.scalars(select(Member))}
         for data in MEMBERS:
             email = inbox_address(data["slug"])
-            if email in existing:
+            if member := existing.get(email):
+                for items, model, key in ((member.needs, Need, "needs"), (member.offers, Offer, "offers")):
+                    have = {i.description for i in items}
+                    new = [model(description=d) for d in data[key] if d not in have]
+                    items.extend(new)
+                    topped_up += len(new)
                 skipped += 1
                 continue
             session.add(
@@ -192,9 +239,24 @@ def main() -> None:
                 )
             )
             created += 1
+        session.flush()
+        linked = 0
+        everyone = {m.email: m for m in session.scalars(select(Member))}
+        for data in MEMBERS:
+            member = everyone[inbox_address(data["slug"])]
+            member.pronouns = member.pronouns or PRONOUNS[data["slug"]]
+            have = {link.url for link in member.links}
+            new = [
+                MemberLink(label=label, url=url, shareable=True)
+                for label, url in seed_links(data["slug"])
+                if url not in have
+            ]
+            member.links.extend(new)
+            linked += len(new)
         session.commit()
 
-    print(f"Created {created}, skipped {skipped} already present.")
+    print(f"Added {linked} links.")
+    print(f"Created {created}, skipped {skipped} already present, added {topped_up} needs or offers to them.")
 
 
 if __name__ == "__main__":

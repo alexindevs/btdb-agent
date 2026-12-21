@@ -43,7 +43,7 @@ def test_rank_member_drops_invented_and_backwards_candidates(session, monkeypatc
     ranking = Ranking(candidates=[
         cand(b.id, a_need.id, b_offer.id),     # valid
         cand(999, a_need.id, b_offer.id),      # no such member
-        cand(a.id, a_need.id, b_offer.id),     # matched with self
+        cand(a.id, b_need.id, b_offer.id),     # own id, and neither side is theirs
         cand(b.id, b_need.id, b_offer.id),     # need and offer both belong to b
         cand(b.id, 12345, b_offer.id),         # no such need
     ])
@@ -118,3 +118,13 @@ def test_a_pair_must_be_stored_lower_id_first(session):
     session.add(Match(member_a_id=b.id, member_b_id=a.id, need_id=a.needs[0].id, offer_id=b.offers[0].id, score=80, reason="r"))
     with pytest.raises(IntegrityError):
         session.commit()
+
+
+def test_own_id_in_member_id_is_recovered_from_the_need_and_offer(session, monkeypatch):
+    me = Member(name="Me", email="me@x.com", headline="h", bio="b", needs=[Need(description="n")])
+    other = Member(name="Other", email="o@x.com", headline="h", bio="b", offers=[Offer(description="o")])
+    session.add_all([me, other])
+    session.commit()
+    wrong = matching.Candidate(member_id=me.id, need_id=me.needs[0].id, offer_id=other.offers[0].id, score=90, reason="r")
+    monkeypatch.setattr(matching, "complete", lambda *a, **k: matching.Ranking(candidates=[wrong]))
+    assert [c.member_id for c in matching.rank_member(me, matching.build_pool(session))] == [other.id]

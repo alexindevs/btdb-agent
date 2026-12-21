@@ -11,7 +11,6 @@ Model calls: one per email for those lines, and one per reply to an ask.
 """
 
 import logging
-import re
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
@@ -22,7 +21,7 @@ from sqlalchemy.orm import Session
 from app.agent import clean_text
 from app.config import settings
 from app.gmail import get_thread, send_new, send_reply
-from app.llm import complete, complete_text
+from app.llm import complete, complete_text, report
 from app.models import Match, MatchStatus, Member, Need, Offer
 
 log = logging.getLogger(__name__)
@@ -37,12 +36,9 @@ def _first(member: Member) -> str:
 
 PITCH_PROMPT = """You write the middle of an introduction email: one or two short, warm, plain sentences on why the reader should meet the other person.
 - Speak to the reader as "you".
-- Refer to other people by first name only. Never use he, she, him, her, his or hers. Where the need or offer says "my", write "their" or the first name's possessive.
+- Refer to other people by first name, using the pronouns given for them. Where the need or offer says "my", change it to suit who is speaking.
 - Use only the need and the offer given. Invent nothing.
 - No greeting, sign-off, question, promise or email address."""
-
-
-GENDERED = re.compile(r"\b(he|she|him|her|his|hers|himself|herself)\b", re.IGNORECASE)
 
 
 def write_pitch(match: Match, reader: Member | None) -> str:
@@ -55,20 +51,12 @@ def write_pitch(match: Match, reader: Member | None) -> str:
     )
     facts = (
         f"{audience}\n"
+        f"People: {need_owner.described}; {offer_owner.described}\n"
         f"{_first(need_owner)} needs: {match.need.description}\n"
         f"{_first(offer_owner)} offers: {match.offer.description}"
     )
     messages = [{"role": "system", "content": PITCH_PROMPT}, {"role": "user", "content": facts}]
     text = clean_text(complete_text(messages, temperature=0.7))
-    if GENDERED.search(text):
-        # Nobody's gender is on file. A prompt rule alone doesn't hold, so check.
-        messages += [
-            {"role": "assistant", "content": text},
-            {"role": "user", "content": "Rewrite it without he, she, him, her or his. Use first names or \"their\"."},
-        ]
-        text = clean_text(complete_text(messages, temperature=0.3))
-        if GENDERED.search(text):
-            raise ValueError("Intro text still assumes a gender; not sending.")
     return text
 
 
@@ -81,7 +69,7 @@ def compose(match: Match, mode: str) -> list[tuple[list[str], str, str]]:
             f"Hi {_first(a)} and {_first(b)},\n\n"
             f"{INTRO_LINE} I think you two should meet.\n\n"
             f"{write_pitch(match, None)}\n\n"
-            "You're both on this email, so reply all and take it from there.\n\n"
+            "You're both on this email, so reply all, and call me if you need me (just say Lagrange).\n\n"
             f"{SIGNATURE}"
         )
         return [([a.email, b.email], f"Introduction: {a.name} and {b.name}", body)]
@@ -141,7 +129,7 @@ def send_intros(session: Session, mode: str | None = None) -> list[Match]:
             session.commit()  # one at a time, so a later failure can't resend this one
             sent.append(match)
         except Exception:
-            log.exception("Sending match %s failed; it stays approved", match_id)
+            report(log, "Sending match %s failed; it stays approved", match_id)
             session.rollback()
     return sent
 
@@ -163,14 +151,36 @@ def classify(text: str) -> str:
     return complete(messages, IntroReply, temperature=0).answer
 
 
-def connection_email(match: Match) -> tuple[list[str], str, str]:
+def links_block(member: Member) -> str:
+    """The links this member agreed to share. Written by code, so no URL is ever made up."""
+    lines = [f"{link.label}: {link.url}" for link in member.links if link.shareable]
+    return "\n".join([f"More about {_first(member)}:", *lines]) if lines else ""
+
+
+def meeting_line(mode: str | None, place: str | None) -> str:
+    if mode == "in_person":
+        return f"in person at {place}" if place else "in person"
+    return "online"
+
+
+def connection_email(match: Match, meet_link: str | None = None, invited: bool = False) -> tuple[list[str], str, str]:
     a, b = match.member_a, match.member_b
+    agreed = ""
+    if match.meeting_time:
+        agreed = f"You're set for {match.meeting_time}, {meeting_line(match.meeting_mode, match.meeting_place)}.\n\n"
+    if invited:
+        agreed += "I've sent you both a calendar invite.\n\n"
+    if meet_link:
+        agreed += f"Google Meet: {meet_link}\n\n"
+    links = "".join(f"{block}\n\n" for block in (links_block(a), links_block(b)) if block)
     body = (
         f"Hi {_first(a)} and {_first(b)},\n\n"
         "You both said yes, so here you are:\n\n"
         f"{a.name}: {a.email}\n{b.name}: {b.email}\n\n"
+        f"{agreed}"
         f"{write_pitch(match, None)}\n\n"
-        "Reply all and take it from there.\n\n"
+        f"{links}"
+        "Reply all, and call me if you need me (just say Lagrange).\n\n"
         f"{SIGNATURE}"
     )
     return [a.email, b.email], f"Introduction: {a.name} and {b.name}", body
@@ -216,9 +226,11 @@ def process_intro_replies(
 ) -> list[str]:
     """Read answers to asks. Introduce when both said yes; close once both answered
     otherwise, or when the timeout passes. Replies are read before expiring."""
-    hours = settings.thread_timeout_hours if timeout_hours is None else timeout_hours
+    hours = settings.ask_timeout_hours if timeout_hours is None else timeout_hours
     results = []
-    asked = session.scalars(select(Match).where(Match.status == MatchStatus.ASKED)).all()
+    asked = session.scalars(
+        select(Match).where(Match.status == MatchStatus.ASKED, Match.a_gmail_thread_id.is_not(None))
+    ).all()
     for match in asked:
         label = f"{match.member_a.name} + {match.member_b.name}"
         try:
@@ -240,7 +252,7 @@ def process_intro_replies(
                 results.append(f"{label}: expired")
             session.commit()
         except Exception:
-            log.exception("Intro replies failed for %s", label)
+            report(log, "Intro replies failed for %s", label)
             session.rollback()
             results.append(f"{label}: error")
     return results

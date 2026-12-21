@@ -95,8 +95,8 @@ def test_guard_checks_every_recipient(monkeypatch):
             gmail._check_recipient(bad)
 
 
-def test_scheduler_has_both_jobs():
-    assert {job.id for job in build_scheduler().get_jobs()} == {"poll", "matching"}
+def test_scheduler_has_all_its_jobs():
+    assert {job.id for job in build_scheduler().get_jobs()} == {"poll", "matching", "check_in"}
 
 
 class Replies:
@@ -167,17 +167,6 @@ def test_an_unclear_reply_is_read_only_once(session, outbox, asked):
     intros.process_intro_replies(session)
     intros.process_intro_replies(session)
     assert replies.classified == 1 and m.a_answer is None and outbox == []
-
-
-def test_a_gendered_pronoun_is_rewritten_or_the_email_is_held(session, outbox, monkeypatch):
-    m = make_match(session, "a", "b")
-    drafts = iter(["b can use his network.", "b can use their network."])
-    monkeypatch.setattr(intros, "complete_text", lambda messages, **kwargs: next(drafts))
-    assert intros.write_pitch(m, m.member_a) == "b can use their network."
-
-    monkeypatch.setattr(intros, "complete_text", lambda messages, **kwargs: "Ask her.")
-    assert intros.send_intros(session, "shared") == []
-    assert outbox == [] and m.status == "approved"
 
 
 def test_one_answer_is_kept_when_reading_the_other_fails(session, outbox, asked, monkeypatch):

@@ -5,6 +5,7 @@ requires-python = ">=3.13"
 dependencies = [
     "alembic>=1.20.1",
     "apscheduler>=3.11.4",
+    "chromadb>=1.5.9",
     "fastapi[standard]>=0.168.3",
     "google-api-python-client>=2.204.1",
     "google-auth-oauthlib>=1.6.0",
@@ -12,6 +13,7 @@ dependencies = [
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
     "sqlalchemy>=2.1.10",
+    "tokenizers<1",
 ]
 
 [dependency-groups]

@@ -38,19 +38,11 @@ def main() -> None:
         ranked = rank_all(session)
         threshold = settings.match_score_threshold
         print(f"{len(ranked)} pairs considered. Threshold {threshold}.\n")
-        planted_ranks = []
         for rank, p in enumerate(ranked, 1):
             is_planted = (p.member_a_id, p.member_b_id) in planted
-            if is_planted:
-                planted_ranks.append(rank)
             flag = "PLANTED" if is_planted else ""
             line = "above" if p.score >= threshold else "below"
             print(f"{rank:>2}. {p.score:>3} {line} {flag:<8} {names[p.member_a_id]} + {names[p.member_b_id]}\n      {p.reason}")
-
-        if planted:
-            top = set(range(1, len(planted) + 1))
-            verdict = "PASS" if set(planted_ranks) == top else "NOT YET"
-            print(f"\nPlanted pairs ranked {sorted(planted_ranks)} of {len(planted)} expected at the top: {verdict}")
 
         if args.dry_run:
             print("Dry run: nothing saved.")
