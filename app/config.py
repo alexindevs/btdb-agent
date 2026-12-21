@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     # A finished conversation or settled digest is still read for this long. A new
     # message in that time reopens it; after that it is never read again.
     reopen_days: float = 3
+    # When answering a question: how close a knowledge entry must be, and how many.
+    research_max_distance: float = 0.75
+    research_max_entries: int = 5
     # Check-ins: asking members again what they need and can offer.
     # DEMO values. PRODUCTION: ask each member about monthly (720 hours), a few a
     # day, so needs stay current without emailing everyone or burning model quota.

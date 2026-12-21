@@ -27,6 +27,7 @@ from app.knowledge import Snippet, add_entry, public_entries_about, search_knowl
 from app.llm import complete, complete_text, report
 from app.loop import member_context, save_extraction
 from app.meetings import MeetingAnswer, advance, calendar_days, describe, hold, remind_or_expire, start_scheduling, write_to
+from app.research import findings
 from app.models import Digest, DigestItem, Match, MatchStatus, Member, MemberNote
 from app.waiting import send_holding_note, unread
 
@@ -328,6 +329,7 @@ def read_reply(
 ANSWER_PROMPT = """You are Lagrange, the AI assistant of Bartime Debrief. A member asked questions in reply to your email suggesting people and resources. Answer them.
 - Answer every question, one after another. Asked to tell more about someone, give two or three facts about them.
 - Use only the facts given. If they don't answer a question, say plainly that you don't have that.
+- Asked for resources or talks, recommend useful ones from the library lines by title. Never point to an archive or website that isn't in the facts.
 - Use the pronouns given beside each person's name.
 - Each link on file has a tag such as {2}. To give a link, write its name followed by its tag, like "Hiring guides: {2}", and the address is filled in for you. If they ask for a portfolio or examples, give the tags for that person. You haven't seen inside any link, so don't describe its contents. Never write a URL or email address yourself.
 - If asked when someone can meet, say you arrange that once both have said yes, and that they can tell you their own times now.
@@ -359,6 +361,11 @@ def answer_questions(session: Session, digest: Digest, questions: list[str], abo
             urls[tag] = link.url  # code holds the address; the model only places the tag
             tags.append(f"{link.label} {tag}")
         facts.append(f"  Links on file: {', '.join(tags) or '(none)'}")
+
+    listed = {_other(session.get(Match, i.match_id), digest.member_id).id for i in items if i.match_id}
+    found, named_links = findings(session, questions, " ".join(questions), listed | {digest.member_id}, digest.member_id)
+    facts += found
+    links += named_links
 
     messages = [
         {"role": "system", "content": ANSWER_PROMPT},

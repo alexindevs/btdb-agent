@@ -6,6 +6,8 @@ Everything here is invented for the demo. Entries about members are linked to
 them by id. Outside names (speakers) match no member.
 """
 
+from pathlib import Path
+
 from sqlalchemy import select
 
 from app.db import SessionLocal
@@ -103,6 +105,31 @@ ENTRIES = [
 ]
 
 
+DOCUMENTS = Path(__file__).resolve().parent.parent / "knowledge" / "documents"
+
+
+def sections(path: Path) -> list[str]:
+    """One searchable piece per "## " section, each carrying the document's title.
+
+    Small pieces mean an answer gets the relevant part, not the whole file.
+    """
+    head, *parts = path.read_text(encoding="utf-8").split("\n## ")
+    title = head.splitlines()[0].lstrip("# ")
+    return [f"{title}, on {heading.strip().lower()}: {body.strip()}" for heading, _, body in (p.partition("\n") for p in parts)]
+
+
+def load_documents() -> int:
+    """The full text behind each library entry, dated like its summary."""
+    dates = {entry[0]: entry[5] for entry in ENTRIES}
+    count = 0
+    for path in sorted(DOCUMENTS.glob("*.md")):
+        for n, text in enumerate(sections(path), 1):
+            # kind "document": used to answer questions, never suggested on its own.
+            add_entry(f"{path.stem}#{n}", text, "document", "public", "library", dates[path.stem])
+            count += 1
+    return count
+
+
 def main() -> None:
     names = {m["slug"]: m["name"] for m in MEMBERS}
     with SessionLocal() as session:
@@ -116,7 +143,7 @@ def main() -> None:
                 raise SystemExit(f"{names[slug]} isn't in the database. Run scripts.seed first.")
         add_entry(entry_id, text, kind, visibility, source, date, member_id)
         added += 1
-    print(f"Loaded {added} knowledge entries.")
+    print(f"Loaded {added} knowledge entries and {load_documents()} document sections.")
 
 
 if __name__ == "__main__":

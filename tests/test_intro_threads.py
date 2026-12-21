@@ -6,7 +6,9 @@ import pytest
 
 from app import intro_threads
 from app.gmail import EmailMsg
+from app.knowledge import add_entry
 from app.models import Match, Member, Need, Offer
+from app.research import findings
 
 
 class Thread:
@@ -112,3 +114,30 @@ def test_a_stranger_cannot_touch_the_meeting(session, thread, monkeypatch):
     thread.says("Lagrange, cancel it", sender="stranger@x.com")
     intro_threads.process_intro_threads(session)
     assert the_match(session).status == "sent" and thread.calendar == [] and thread.replies == []
+
+
+def test_it_looks_up_the_library_and_named_members_but_nothing_private(session, thread):
+    femi = Member(name="Femi Z", email="f@x.com", headline="Hiring manager", bio="b")
+    session.add(femi)
+    session.commit()
+    add_entry("talk", "Talk notes: Hiring engineers in Lagos.", "resource", "public", "library", "2026-09-05")
+    add_entry("post", "Femi is hiring an engineer.", "linkedin_post", "public", "linkedin", "2026-12-01", femi.id)
+    add_entry("secret", "Femi is about to resign.", "admin_note", "private", "conversation", "2026-12-02", femi.id)
+    thread.says("Lagrange, any talks on hiring engineers, or notes on Femi?")
+    intro_threads.process_intro_threads(session)
+    seen = thread.prompts[0]
+    assert "Hiring engineers in Lagos" in seen and "Femi is hiring" in seen and "resign" not in seen
+
+
+@pytest.mark.parametrize("text,looks", [
+    ("Lagrange, any talks on hiring?", True),
+    ("Lagrange, can you tell me more about Femi?", True),
+    ("Lagrange, what resources do you have?", True),
+    ("Lagrange, what should a pilot agreement say about data?", True),
+    ("Lagrange, can we move to Thursday at 5pm?", False),
+    ("Thank you Lagrange, see you there!", False),
+])
+def test_it_only_looks_things_up_when_asked(session, text, looks):
+    add_entry("talk", "Talk notes: Hiring engineers in Lagos.", "resource", "public", "library", "2026-09-05")
+    lines, _ = findings(session, [text, "hiring engineers"], text, set())
+    assert bool(lines) == looks
