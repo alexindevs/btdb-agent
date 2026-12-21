@@ -13,6 +13,8 @@ class Settings(BaseSettings):
     # While True, gmail.py refuses to send to anything except test_inbox
     # (plus-addresses included). Set False only when William goes live.
     restrict_to_test_inbox: bool = True
+    # Shown as the sender's name in members' inboxes.
+    sender_name: str = "Lagrange (Bartime Debrief)"
     # Max agent emails per thread, counting the opening email and the final
     # sign-off. 6 = five questions plus a goodbye.
     thread_turn_cap: int = 6

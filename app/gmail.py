@@ -3,7 +3,7 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.message import EmailMessage
-from email.utils import parseaddr
+from email.utils import formataddr, parseaddr
 from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
@@ -144,6 +144,7 @@ def send_new(to: str, subject: str, body: str) -> Sent:
     """Start a new thread."""
     _check_recipient(to)
     msg = EmailMessage()
+    msg["From"] = formataddr((settings.sender_name, my_address()))
     msg["To"] = to
     msg["Subject"] = subject
     msg.set_content(body)
@@ -161,6 +162,7 @@ def send_reply(thread_id: str, body: str) -> Sent:
 
     subject = thread[0].subject
     msg = EmailMessage()
+    msg["From"] = formataddr((settings.sender_name, my_address()))
     msg["To"] = to
     msg["Subject"] = subject if subject.lower().startswith("re:") else f"Re: {subject}"
     msg["In-Reply-To"] = thread[-1].rfc_id

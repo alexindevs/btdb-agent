@@ -28,6 +28,8 @@ class Member(Base, TimestampMixin):
     email: Mapped[str] = mapped_column(unique=True)
     headline: Mapped[str]
     bio: Mapped[str] = mapped_column(Text)
+    # Set when a member declines. start_thread refuses opted-out members.
+    opted_out: Mapped[bool] = mapped_column(default=False, server_default="0")
 
     needs: Mapped[list["Need"]] = relationship(
         back_populates="member", cascade="all, delete-orphan"
