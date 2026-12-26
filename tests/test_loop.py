@@ -11,7 +11,8 @@ import pytest
 from app import loop, threads
 from app.agent import Analysis
 from app.gmail import EmailMsg, Sent
-from app.models import CloseReason, Member, Need, Offer
+from app.knowledge import own_entries, public_entries_about, search_knowledge
+from app.models import CloseReason, Member, Need, Offer, Thread, ThreadStatus
 
 READY = Analysis(focus="building X", needs=["a cofounder"], offers=["intros"], enough=True)
 PARTIAL = Analysis(focus="building X", needs=["a cofounder"])
@@ -192,6 +193,7 @@ def test_known_needs_and_offers_are_passed_as_context(session, member, world):
     member.needs.append(Need(description="a cofounder"))
     member.offers.append(Offer(description="freight intros"))
     member.needs.append(Need(description="old thing", status="closed"))
+    member.threads.append(Thread(status=ThreadStatus.CLOSED))  # we've written before
     session.commit()
     t = loop.start_thread(session, member)
     kind, context = world.contexts[0]
@@ -226,6 +228,18 @@ def test_confirming_what_is_on_file_does_not_duplicate_it(session, member, world
     loop.process_thread(session, t)
     assert len(member.needs) == 1
     assert [o.description for o in member.offers] == ["intros"]
+
+
+def test_a_member_can_change_their_headline_and_the_old_one_is_kept_private(session, member, world):
+    old = member.headline
+    t = loop.start_thread(session, member)
+    world.member_replies("I got promoted to CTO")
+    world.analysis = READY.model_copy(update={"headline": "CTO at a payments company", "bio": "  "})
+    loop.process_thread(session, t)
+    assert member.headline == "CTO at a payments company"
+    assert member.bio  # a blank bio changes nothing
+    from app.knowledge import own_entries
+    assert any(old in e.text for e in own_entries(member.id))
 
 
 @pytest.mark.parametrize("needs_reply,days,expected", [(True, 1, True), (False, 1, True), (True, 4, False)])
@@ -263,3 +277,54 @@ def test_a_thread_never_times_out_on_an_unhandled_reply(session, member, world):
     world.member_replies()
     assert loop.close_if_stale(session, t, timeout_hours=0) is False
     assert t.status == "awaiting_reply"
+
+
+def test_interests_are_kept_private_to_the_person_who_said_them(session, member, world):
+    loop.start_thread(session, member)
+    world.member_replies("I've been getting into pottery")
+    world.analysis = Analysis(interests=["Is getting into pottery.", "is getting into pottery."])
+    loop.process_thread(session, member.threads[0])
+
+    mine = [e for e in own_entries(member.id) if e.kind == "interest"]
+    assert [e.visibility for e in mine] == ["private"]
+    assert public_entries_about(member.id) == []
+    assert search_knowledge("pottery", member.id + 1) == []
+    assert search_knowledge("pottery", member.id)[0].id == mine[0].id
+
+
+def test_asking_for_something_looks_up_members_who_do_it(session, member, world):
+    zainab = Member(name="Zainab Lawal", email="z@example.com", headline="Talent partner", bio="Recruits engineers.")
+    zainab.offers.append(Offer(description="Help finding and hiring first engineers."))
+    session.add(zainab)
+    session.commit()
+    loop.start_thread(session, member)
+    world.member_replies("Do you know anyone who can help with hiring my first engineers?")
+    world.analysis = PARTIAL
+    loop.process_thread(session, member.threads[0])
+
+    assert world.contexts[-1][0] == "answer"
+    assert any("Zainab Lawal" in line for line in world.contexts[-1][1])
+
+
+def test_an_offer_is_saved_as_soon_as_it_is_said_and_only_once(session, member, world):
+    loop.start_thread(session, member)
+    world.member_replies("I'm open to speaking too")
+    world.analysis = Analysis(offers=["Open to speaking about my product."])
+    assert loop.process_thread(session, member.threads[0]) == "replied"
+    assert [(o.description, o.status) for o in member.offers] == [("Open to speaking about my product.", "open")]
+
+    world.member_replies("And that's everything")
+    assert loop.process_thread(session, member.threads[0]) == "replied"
+    assert len(member.offers) == 1
+
+
+def test_first_contact_recalls_nothing_even_with_a_profile_on_file(session, member, world):
+    member.needs.append(Need(description="a mentor"))
+    session.commit()
+    loop.start_thread(session, member)
+    assert world.contexts[-1] == ("opening", [])
+
+    world.member_replies()
+    world.analysis = PARTIAL
+    loop.process_thread(session, member.threads[0])
+    assert world.contexts[-1] == ("followup", [])

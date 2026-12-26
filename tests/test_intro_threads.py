@@ -18,6 +18,8 @@ class Thread:
         self.calendar = []
         monkeypatch.setattr(intro_threads, "cancel_invite", lambda event_id: self.calendar.append(("cancel", event_id)))
         monkeypatch.setattr(intro_threads, "move_invite", lambda event_id, start: self.calendar.append(("move", start)))
+        monkeypatch.setattr(intro_threads, "invite_minutes", lambda event_id: 45)
+        monkeypatch.setattr(intro_threads, "resize_invite", lambda event_id, minutes: self.calendar.append(("length", minutes)))
         monkeypatch.setattr(intro_threads, "get_thread", lambda thread_id: self.messages)
         monkeypatch.setattr(intro_threads, "send_reply", lambda thread_id, body, to=None: self.replies.append((to, body)))
         monkeypatch.setattr(intro_threads, "complete", self.write)
@@ -141,3 +143,19 @@ def test_it_only_looks_things_up_when_asked(session, text, looks):
     add_entry("talk", "Talk notes: Hiring engineers in Lagos.", "resource", "public", "library", "2026-09-05")
     lines, _ = findings(session, [text, "hiring engineers"], text, set())
     assert bool(lines) == looks
+
+
+def test_the_length_can_be_changed_and_the_model_is_told_the_current_one(session, thread):
+    thread.next = wants(action="length", minutes=60)
+    thread.says("Lagrange, can the meeting be 4 to 5pm?")
+    intro_threads.process_intro_threads(session)
+    assert thread.calendar == [("length", 60)]
+    assert "45 minutes long" in thread.prompts[0]
+    assert "60 minutes" in thread.replies[0][1] and "updated the calendar invite" in thread.replies[0][1]
+
+
+def test_a_length_without_a_sensible_number_is_asked_about(session, thread):
+    thread.next = wants(action="length", minutes=600)
+    thread.says("Lagrange, make it much longer")
+    intro_threads.process_intro_threads(session)
+    assert thread.calendar == [] and "How many minutes" in thread.replies[0][1]

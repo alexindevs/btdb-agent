@@ -16,6 +16,9 @@ class Settings(BaseSettings):
     # While True, gmail.py refuses to send to anything except test_inbox
     # (plus-addresses included). Set False only when William goes live.
     restrict_to_test_inbox: bool = True
+    # Other addresses that may be emailed while restricted, such as an invited demo
+    # member. Exact matches only. Set in .env as a JSON list.
+    extra_recipients: list[str] = []
     # Shown as the sender's name in members' inboxes.
     sender_name: str = "Lagrange (Bartime Debrief)"
     # Loop 2. Matches below the threshold are never saved, so never emailed.
@@ -35,6 +38,10 @@ class Settings(BaseSettings):
     # A resource is only suggested if it is this close to one of their needs
     # (cosine distance: 0 is identical, 1 is unrelated).
     resource_max_distance: float = 0.58
+    # A no, or an unanswered ask, is not forever: the pair can be suggested again
+    # after this many days, but only for a different need or offer, and never if
+    # someone said not to. DEMO: set REMATCH_AFTER_DAYS=0 in .env to see it at once.
+    rematch_after_days: float = 30
     # Silence while arranging a meeting before one reminder.
     reminder_hours: float = 24
     # A finished conversation or settled digest is still read for this long. A new
@@ -49,6 +56,9 @@ class Settings(BaseSettings):
     check_in_every_hours: float = 48
     check_in_job_hours: float = 1
     check_ins_per_run: int = 1
+    # People who write to Lagrange first (app/inbound.py).
+    inbound_turn_cap: int = 10  # our emails in one such conversation, the last being a goodbye
+    inbound_quiet_hours: float = 48  # silence before one is closed
     # A reply still unhandled after this gets one "I'll come back to you" note.
     holding_after_minutes: float = 5
     # Calendar invites for agreed meetings.

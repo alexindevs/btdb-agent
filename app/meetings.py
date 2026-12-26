@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.gmail import send_new, send_reply
+from app.gmail import DELETED, send_new, send_reply
 from app.intros import SIGNATURE, connection_email, meeting_line
 from app.invites import create_invite, event_for
 from app.models import Digest, DigestItem, Match, MatchStatus, Member
@@ -59,6 +59,10 @@ def calendar_days() -> str:
     return ", ".join(f"{datetime.now(UTC) + timedelta(days=n):%a %d %b = %Y-%m-%d}" for n in range(15))
 
 
+# The format is never a reason to hold the times back. Online is assumed, as in the invite.
+FORMAT_QUESTION = "Would you rather meet online or in person? I'll go with online unless you say otherwise."
+
+
 def _other_side(side: str) -> str:
     return "b" if side == "a" else "a"
 
@@ -68,10 +72,26 @@ def _first(match: Match, side: str) -> str:
 
 
 def write_to(session: Session, member: Member, match: Match, text: str) -> None:
-    """Reply in the member's own thread where this person was suggested."""
-    stmt = select(Digest).join(DigestItem).where(Digest.member_id == member.id, DigestItem.match_id == match.id)
-    if digest := session.scalars(stmt).first():
+    """Reply in the member's own thread where this person was suggested.
+
+    If there is none (they asked for the introduction in another conversation) or it
+    has been deleted, start a new one and keep reading it.
+    """
+    stmt = (
+        select(Digest)
+        .join(DigestItem)
+        .where(Digest.member_id == member.id, DigestItem.match_id == match.id)
+        .order_by(Digest.id.desc())
+    )
+    digest = session.scalars(stmt).first()
+    if digest and not digest.gmail_thread_id.startswith(DELETED):
         send_reply(digest.gmail_thread_id, f"{text}\n\n{SIGNATURE}")
+        return
+    other = match.member_b if member.id == match.member_a_id else match.member_a
+    sent = send_new(member.email, f"Meeting {other.name}", f"{text}\n\n{SIGNATURE}")
+    fresh = Digest(member_id=member.id, gmail_thread_id=sent.thread_id, sent_at=datetime.now(UTC), closed=True)
+    fresh.items = [DigestItem(position=1, match_id=match.id, title=other.name, response="yes")]
+    session.add(fresh)
 
 
 def describe(match: Match, side: str) -> str:
@@ -110,17 +130,11 @@ def _suggestion(match: Match, proposer: str) -> str:
 def _start_with_times_on_file(session: Session, match: Match) -> None:
     proposer = match.proposed_by
     other = _other_side(proposer)
-    mine, theirs = getattr(match, f"member_{proposer}"), getattr(match, f"member_{other}")
-    if match.meeting_mode:
-        write_to(session, mine, match,
-                 f"Good news, {_first(match, other)} is in too. I've sent over the times you gave me and will confirm before I introduce you.")
-        _ask(session, match, other, f"Good news, {_first(match, proposer)} is in too. {_suggestion(match, proposer)}")
-    else:
-        write_to(session, theirs, match,
-                 f"Good news, {_first(match, proposer)} is in too. I'm checking times and will come back to you before I introduce you.")
-        _ask(session, match, proposer,
-             f"Good news, {_first(match, other)} is in too. I have your times ({match.meeting_time}). "
-             "Would you rather meet online or in person?")
+    mine = getattr(match, f"member_{proposer}")
+    asked = "" if match.meeting_mode else f" {FORMAT_QUESTION}"
+    write_to(session, mine, match,
+             f"Good news, {_first(match, other)} is in too. I've sent over the times you gave me.{asked}")
+    _ask(session, match, other, f"Good news, {_first(match, proposer)} is in too. {_suggestion(match, proposer)}")
 
 
 def start_scheduling(session: Session, match: Match, now: datetime) -> None:
@@ -150,6 +164,14 @@ def advance(session: Session, match: Match, side: str, answer: MeetingAnswer) ->
         match.status = MatchStatus.DECLINED
         setattr(match, f"{side}_answer", "no")
         return "cancelled"
+    if side == match.proposed_by and match.waiting_on == _other_side(side) and not answer.time:
+        # Their times are already with the other person; this can only be the format.
+        if answer.mode or answer.place:
+            match.meeting_mode = answer.mode or match.meeting_mode
+            match.meeting_place = answer.place or match.meeting_place
+            write_to(session, getattr(match, f"member_{side}"), match, "Thanks, I've noted that.")
+            return "noted"
+        return None
     # Out of turn only counts while nothing is on the table yet.
     if match.waiting_on != side and match.meeting_time:
         return None
@@ -163,7 +185,7 @@ def advance(session: Session, match: Match, side: str, answer: MeetingAnswer) ->
         if not start:  # a range or several options: an invite needs one day and hour
             _ask(session, match, side, f"Great. Which exact day and time works best, from {match.meeting_time}?")
             return "asked_which"
-        match.meeting_time, match.meeting_mode = answer.time or match.meeting_time, mode
+        match.meeting_time, match.meeting_mode = answer.time or match.meeting_time, mode or "online"
         match.meeting_start = start
         _introduce(match)
         match.status, match.waiting_on = MatchStatus.SENT, None
@@ -175,10 +197,9 @@ def advance(session: Session, match: Match, side: str, answer: MeetingAnswer) ->
     match.meeting_mode = mode
     if not (match.meeting_time and match.proposed_by == side):
         return None  # nothing new to pass on
-    if not mode:
-        _ask(session, match, side, "Thanks. Would you rather meet online or in person?")
-        return "asked_mode"
-    write_to(session, getattr(match, f"member_{side}"), match, f"Thanks, I've passed that on to {_first(match, other)}.")
+    asked = "" if mode else f" {FORMAT_QUESTION}"
+    write_to(session, getattr(match, f"member_{side}"), match,
+             f"Thanks, I've passed that on to {_first(match, other)}.{asked}")
     _ask(session, match, other, _suggestion(match, side))
     return "proposed"
 

@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from app.agent import clean_text, on_file
 from app.config import settings
-from app.gmail import get_thread, send_new, send_reply
+from app.gmail import DELETED, get_thread, send_new, send_reply
 from app.intros import SIGNATURE, _still_valid, links_block, write_pitch
 from app.knowledge import Snippet, add_entry, public_entries_about, search_knowledge
 from app.llm import complete, complete_text, report
@@ -46,7 +46,10 @@ def _other(match: Match, member_id: int) -> Member:
 
 
 def _already_offered(session: Session, member_id: int, column) -> set:
-    stmt = select(column).join(Digest).where(Digest.member_id == member_id, column.is_not(None))
+    # "lapsed": offered in an email since deleted and never answered, so offer it again.
+    stmt = select(column).join(Digest).where(
+        Digest.member_id == member_id, column.is_not(None), DigestItem.response.is_distinct_from("lapsed")
+    )
     return set(session.scalars(stmt))
 
 
@@ -117,7 +120,7 @@ WRITER_PROMPT = """You are Lagrange, the AI assistant of Bartime Debrief, a mont
 Write it the way a warm host would, in flowing paragraphs, not a template:
 1. "Hi <first name>," on its own line, then "I hope you're doing good."
 2. If there is background, bring up one thing naturally (two at most), saying where each came from ("last time we talked you mentioned...", "at the last meetup you asked..."), and ask how it is going.
-3. If there are people: say you have some people you'd like them to meet, then talk about each in turn: full name, what they do, the interesting fact if one is given, and why they are a good fit, tying what the reader said to what the other person needs or offers.
+3. If there are people: mention casually that a few people came to mind, the kind you think they would enjoy and get something out of meeting. Then talk about each in turn: full name, what they do, the interesting fact if one is given, and what the reader might get out of talking to them ("I think you'd get a lot out of hearing how...", "you two might have a lot to compare on..."), tying what the reader said to what the other person needs or offers. It should sound like a friend who knows a lot of people, not a service. Never say you matched, paired or selected anyone, and never call anyone a good, great or perfect fit.
 4. If there are resources: one bullet starting with "- " per resource given, never split or added to, saying what it is (from its text only) and why it is useful to this reader.
 5. End the way the "How to end" line says, in your own words.
 
@@ -165,17 +168,19 @@ def _problems(text: str, names: list[str], resources: int) -> list[str]:
         found.append(f'Use exactly {resources} lines starting with "- ", one per resource given. Never split or add one.')
     if "?" not in text:
         found.append("End with your questions.")
+    if re.search(r"\bmatch(ed|es|ing)?\b|\b(good|great|perfect|ideal) fit\b|\bpair(ed|ing)?\b", text, re.IGNORECASE):
+        found.append("Don't talk about matching or pairing, or say anyone is a good fit. Just say who you think they would enjoy meeting and why.")
     return found
 
 
 _ASK_ONE = [
     "ask whether an introduction to {name} sounds good",
-    "say you can connect the two of them if they like, and ask if you should",
+    "say you'd be glad to put the two of them in touch, and ask if they'd like that",
     "ask if {name} is someone they would want to chat with",
 ]
 _ASK_MANY = [
     "ask which of them they would like to meet",
-    "ask whether to introduce them to all of them or just some",
+    "ask whether you should put them in touch with all of them or just a few",
     "ask who stands out to them",
 ]
 _ASK_RESOURCES = [
@@ -244,7 +249,7 @@ def send_digests(session: Session, only: Member | None = None) -> list[Digest]:
         name = member.name
         try:
             body = compose(member, matches, resources)
-            subject = "Some people and things for you" if matches else "A few things for you"
+            subject = "A few people I thought of for you" if matches else "A few things I thought of for you"
             result = send_new(member.email, subject, body)
             digest = Digest(member_id=member.id, gmail_thread_id=result.thread_id, sent_at=datetime.now(UTC))
             offered = [{"match_id": m.id, "title": _other(m, member.id).name} for m in matches]
@@ -268,6 +273,7 @@ def send_digests(session: Session, only: Member | None = None) -> list[Digest]:
 class ItemAnswer(BaseModel):
     number: int
     answer: Literal["yes", "no", "unanswered"]
+    never: bool = False  # a no, and they say not to suggest this person again
 
 
 class DigestReply(BaseModel):
@@ -278,6 +284,9 @@ class DigestReply(BaseModel):
     closed_offers: list[int] = Field(default_factory=list)
     progress: list[str] = Field(default_factory=list)
     wanted_resources: list[str] = Field(default_factory=list)
+    interests: list[str] = Field(default_factory=list)  # kept as private notes
+    headline: str | None = None
+    bio: str | None = None
     meetings: list[MeetingAnswer] = Field(default_factory=list)
     questions: list[str] = Field(default_factory=list)
     asked_about: list[int] = Field(default_factory=list)  # item numbers the questions concern
@@ -287,12 +296,16 @@ class DigestReply(BaseModel):
 
 READER_PROMPT = """A community member replied to an email that offered numbered items: people to be introduced to (which shares their email address) and resources. Read the reply.
 - items: one entry per item. For a person, yes = they clearly want the introduction, no = they clearly don't. For a resource, yes = helpful or wanted, no = not helpful. Anything the reply doesn't address, hedges on or asks about is unanswered. "Yes to all" or "meet them all" answers every person. Enthusiasm and slang count ("I'm down", "yes o!").
+  never = true only if they clearly say not to suggest that person again. A plain no, or "not now", is not never.
 - progress: news about what they are working on or needed, as short sentences starting with their first name. Only what they said.
 - needs: help or a kind of person they now say they are looking for, that is not already on file. One self-contained sentence each, such as "Someone to handle HR and talent for the team."
 - offers: help they now say they can give others, that is not already on file.
 - closed_needs: ids of needs on file that they now say are met, solved or no longer wanted. Progress towards a need does not close it, and saying no to one introduction does not either.
 - closed_offers: ids of offers on file that they say they can no longer give.
 - wanted_resources: kinds of reading, guides or templates they say they would like.
+- interests: topics, hobbies or things they are curious about that came up and are none of the above. One short sentence each.
+- headline: only if they say their role or title changed, or tell us how to put it: the full new headline in one line, in the style of the one on file, keeping anything they did not say changed. Otherwise null.
+- bio: only if they ask to change their bio or give a new one: the full new bio, built from the one on file and what they said, never inventing anything. Otherwise null.
 Do not repeat anything already on file, even reworded. Only what they said about themselves.
 - meetings: whenever the reply gives times, availability or how to meet, even for a person not yet marked "arranging a meeting". If they don't say who, add one entry for each person they have said or are now saying yes to, or for the one your last email asked about. accepts = a time was proposed to them and they agree to it unchanged (never true when nothing was proposed, or when they suggest something else). time = every time they offer or choose, whenever they mention one; with each date copied from the list of days given, in a short phrase such as "<day>, 3pm or <day>, 11am" (null if they give none). start = YYYY-MM-DDTHH:MM in 24-hour time, ONLY when one exact day and hour is meant (from their reply, or from the proposal they accept); null for ranges, several options or vague times. mode = online or in_person (null if not said). place = where, if they name one. cancel = they no longer want to meet this person.
 - questions: every question they ask or information they request, in their words. Asking about someone is not a yes or a no to meeting them.
@@ -332,7 +345,8 @@ ANSWER_PROMPT = """You are Lagrange, the AI assistant of Bartime Debrief. A memb
 - Asked for resources or talks, recommend useful ones from the library lines by title. Never point to an archive or website that isn't in the facts.
 - Use the pronouns given beside each person's name.
 - Each link on file has a tag such as {2}. To give a link, write its name followed by its tag, like "Hiring guides: {2}", and the address is filled in for you. If they ask for a portfolio or examples, give the tags for that person. You haven't seen inside any link, so don't describe its contents. Never write a URL or email address yourself.
-- If asked when someone can meet, say you arrange that once both have said yes, and that they can tell you their own times now.
+- Say nothing about meeting times or arranging a meeting unless they asked about it. Times are handled in a separate message. If they asked when someone can meet: where their line says a time is being arranged, say so; otherwise say you arrange it once both have said yes.
+- Asked what the other person was told about them, use the "Told them" line. If there is none, say you don't have that.
 - Speak to the reader as "you", in full friendly sentences, like a host chatting. No headings, labels, lists or semicolons. Under 130 words, no greeting line, no signature.
 - You may end by asking about meeting someone only if their line says "not decided yet"."""
 
@@ -347,12 +361,18 @@ def answer_questions(session: Session, digest: Digest, questions: list[str], abo
         if not item.match_id:
             facts.append(f"Resource: {item.title}. We only have its title and summary.")
             continue
-        other = _other(session.get(Match, item.match_id), digest.member_id)
+        match = session.get(Match, item.match_id)
+        other = _other(match, digest.member_id)
         block = links_block(other)
         links += [block] if block else []
         # Only what may be said to someone else: profile, offers, public entries.
         decided = {"yes": "the reader already said yes to meeting them", "no": "the reader said no"}
-        facts.append(f"Person: {other.described}. {other.headline}. {other.bio} ({decided.get(item.response, 'not decided yet')})")
+        state = decided.get(item.response, "not decided yet")
+        if match.status == MatchStatus.SCHEDULING:
+            state += "; a time is being arranged"
+        facts.append(f"Person: {other.described}. {other.headline}. {other.bio} ({state})")
+        mine = match.need if match.need.member_id == digest.member_id else match.offer
+        facts.append(f"  Told them about the reader: {'needs' if mine is match.need else 'offers'} {mine.description}")
         facts += [f"  {other.name} offers: {o.description}" for o in other.offers if o.status == "open"]
         facts += [f"  {e.attribution}: {e.text}" for e in public_entries_about(other.id)]
         tags = []
@@ -414,6 +434,7 @@ def _record(session: Session, digest: Digest, reply: DigestReply) -> tuple[bool,
         if item.match_id:
             match = session.get(Match, item.match_id)
             setattr(match, f"{_side(match, digest.member_id)}_answer", given.answer)
+            match.never_again = match.never_again or (given.answer == "no" and given.never)
             yes_to_people = yes_to_people or given.answer == "yes"
 
     notes = [
@@ -424,7 +445,7 @@ def _record(session: Session, digest: Digest, reply: DigestReply) -> tuple[bool,
     ]
     session.add_all(notes)
     save_extraction(digest.member, reply)
-    changed = reply.needs or reply.offers or reply.closed_needs or reply.closed_offers
+    changed = reply.needs or reply.offers or reply.closed_needs or reply.closed_offers or reply.interests or reply.headline or reply.bio
     return recorded or bool(notes or changed), yes_to_people, notes
 
 
@@ -530,7 +551,11 @@ def _read_digest(session: Session, digest: Digest) -> str | None:
 
 
 def _latest_digest(session: Session, member_id: int) -> Digest | None:
-    stmt = select(Digest).where(Digest.member_id == member_id).order_by(Digest.id.desc())
+    stmt = (
+        select(Digest)
+        .where(Digest.member_id == member_id, ~Digest.gmail_thread_id.startswith(DELETED))
+        .order_by(Digest.id.desc())
+    )
     return session.scalars(stmt).first()
 
 

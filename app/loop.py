@@ -26,16 +26,18 @@ import logging
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from app import threads
 from app.agent import Analysis, Kind, analyze, write_email
 from app.config import settings
 from app.gmail import EmailMsg, get_thread, send_new, send_reply
-from app.knowledge import own_entries
+from app.knowledge import own_entries, remember_interests
 from app.llm import report
 from app.waiting import send_holding_note, unread
-from app.models import CloseReason, Member, Need, Offer, Thread, ThreadStatus
+from app.intros import links_block
+from app.models import CloseReason, Digest, Member, Need, Offer, Thread, ThreadStatus
+from app.research import ASKED_TO_LOOK, findings, mentioned_members
 
 log = logging.getLogger(__name__)
 
@@ -91,12 +93,25 @@ def check_in(session: Session, now: datetime | None = None) -> list[str]:
     return results
 
 
-def member_context(member: Member) -> list[str]:
+def has_heard_from_us(member: Member, besides: Thread | None = None) -> bool:
+    """Have we sent them a conversation or a digest before? Deleted emails still count."""
+    if any(t is not besides for t in member.threads):
+        return True
+    stmt = select(Digest.id).where(Digest.member_id == member.id).limit(1)
+    return object_session(member).scalar(stmt) is not None
+
+
+def member_context(member: Member, current: Thread | None = None) -> list[str]:
     """What an email may recall about the member, kept short on purpose.
 
     Only the newest few of each, so the prompt doesn't grow with their history.
     Private entries are about this member, so they may be quoted back to them.
+
+    Nothing is recalled on first contact (`current` is the conversation in hand):
+    what we hold by then did not come from talking to them.
     """
+    if not has_heard_from_us(member, besides=current):
+        return []
     needs = [n.description for n in member.needs if n.status == "open"][-2:]
     offers = [o.description for o in member.offers if o.status == "open"][-2:]
     entries = own_entries(member.id, limit=2)
@@ -131,6 +146,32 @@ def save_extraction(member: Member, analysis) -> None:
     for description in analysis.offers:
         if description.strip().lower() not in have_offers:
             member.offers.append(Offer(description=description))
+    remember_interests(member.id, analysis.interests)
+    _update_profile(member, analysis)
+
+
+def _update_profile(member: Member, analysis) -> None:
+    """A member can change their own headline and bio. The old text is kept as a private note."""
+    old = []
+    for field, label in (("headline", "headline"), ("bio", "bio")):
+        new = (getattr(analysis, field, None) or "").strip()
+        if new and new != getattr(member, field):
+            old.append(f"Their earlier {label} was: {getattr(member, field)}")
+            setattr(member, field, new)
+    if old:
+        remember_interests(member.id, old)
+
+
+def _answer(session: Session, thread: Thread, member: Member, history: list[EmailMsg]) -> None:
+    """Look up what they asked for and reply with what is there, or say there's nothing."""
+    said = [m.text for m in history if not m.from_me]
+    needs = [n.description for n in member.needs if n.status == "open"][-2:]
+    facts, _ = findings(session, [*said[-3:], *needs], said[-1], {member.id}, member.id)
+    body = write_email(member, history, "answer", context=facts or ["Nothing was found."])
+    named = mentioned_members(session, body, {member.id})
+    body = "\n\n".join([body, *(block for m in named if (block := links_block(m)))])
+    sent = send_reply(thread.gmail_thread_id, body)
+    threads.record_agent_email(thread, sent.thread_id)
 
 
 def _send(
@@ -139,8 +180,9 @@ def _send(
     history: list[EmailMsg],
     kind: Kind,
     missing: list[str] | None = None,
+    context: list[str] | None = None,
 ) -> None:
-    context = member_context(member) if kind == "followup" else None
+    context = context if kind == "followup" else None
     body = write_email(member, history, kind, missing=missing, context=context)
     sent = send_reply(thread.gmail_thread_id, body)
     threads.record_agent_email(thread, sent.thread_id)
@@ -163,30 +205,37 @@ def process_thread(session: Session, thread: Thread, reopened: bool = False) -> 
     member = thread.member
     thread.last_processed_message_id = from_member[-1].id
     analysis = analyze(member, history)
+    context = member_context(member, thread)  # before saving, so what they just said isn't "earlier"
+    # Saved on every reply, not only at the end, so matching sees it straight away.
+    save_extraction(member, analysis)
+    session.flush()  # new rows get their status=open
+    asked = bool(ASKED_TO_LOOK.search(from_member[-1].text))
+
+    def reply(kind: Kind, missing: list[str] | None = None) -> None:
+        if asked:
+            _answer(session, thread, member, history)
+        else:
+            _send(thread, member, history, kind, missing=missing, context=context)
 
     if analysis.declined:
-        # Keep what they told us earlier. Matching must skip opted-out members.
-        save_extraction(member, analysis)
+        # What they told us is kept. Matching must skip opted-out members.
         member.opted_out = True
         _send(thread, member, history, "decline")
         threads.close(thread, CloseReason.DECLINED)
         outcome = "declined"
-    elif reopened and not analysis.needs_reply:
-        save_extraction(member, analysis)
+    elif reopened and not analysis.needs_reply and not asked:
         threads.close(thread, CloseReason.COMPLETE)
         outcome = "noted"
     elif analysis.ready:
-        save_extraction(member, analysis)
-        _send(thread, member, history, "closing")
+        reply("closing")
         threads.close(thread, CloseReason.COMPLETE)
         outcome = "complete"
     elif threads.next_email_is_final(thread):
-        save_extraction(member, analysis)  # keep whatever we did learn
-        _send(thread, member, history, "closing")
+        reply("closing")
         threads.close(thread, CloseReason.TURN_CAP)
         outcome = "turn_cap"
     else:
-        _send(thread, member, history, "followup", missing=analysis.missing())
+        reply("followup", missing=analysis.missing())
         outcome = "replied"
 
     session.commit()
@@ -240,6 +289,7 @@ def reopen_if_new(session: Session, thread: Thread) -> str | None:
 def _recently_closed(session: Session, now: datetime) -> list[Thread]:
     """Finished within the window. Not those who asked us to stop."""
     stmt = select(Thread).join(Member).where(
+        Thread.kind == "checkin",
         Thread.status == ThreadStatus.CLOSED,
         Thread.closed_at > now - timedelta(days=settings.reopen_days),
         Thread.close_reason != CloseReason.DECLINED,
@@ -249,7 +299,7 @@ def _recently_closed(session: Session, now: datetime) -> list[Thread]:
 
 
 def _open_threads(session: Session) -> list[Thread]:
-    stmt = select(Thread).where(Thread.status == ThreadStatus.AWAITING_REPLY)
+    stmt = select(Thread).where(Thread.kind == "checkin", Thread.status == ThreadStatus.AWAITING_REPLY)
     return list(session.scalars(stmt))
 
 

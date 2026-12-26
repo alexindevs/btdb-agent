@@ -2,8 +2,9 @@
 
   uv run python -m scripts.run_matching --dry-run   # rank and print only
   uv run python -m scripts.run_matching             # rank, print, save matches above the threshold
+  uv run python -m scripts.run_matching --only Onyeka --threshold 70   # one member, one call
 
-Calls the model once per eligible member. Sends no email.
+Calls the model once per member ranked. Sends no email.
 """
 
 import argparse
@@ -24,6 +25,8 @@ def main() -> None:
     logging.basicConfig(level=logging.WARNING)
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--only", nargs="+", metavar="NAME", help="rank only these members (first names)")
+    parser.add_argument("--threshold", type=int, help="override the score needed to save a match")
     args = parser.parse_args()
 
     with SessionLocal() as session:
@@ -35,8 +38,14 @@ def main() -> None:
             if None not in ids:
                 planted.add(tuple(sorted(ids)))
 
-        ranked = rank_all(session)
-        threshold = settings.match_score_threshold
+        only = None
+        if args.only:
+            wanted = {n.lower() for n in args.only}
+            only = {i for i, name in names.items() if name.split()[0].lower() in wanted}
+            if len(only) != len(wanted):
+                raise SystemExit(f"Not every name matched one member: {', '.join(args.only)}")
+        ranked = rank_all(session, only)
+        threshold = settings.match_score_threshold if args.threshold is None else args.threshold
         print(f"{len(ranked)} pairs considered. Threshold {threshold}.\n")
         for rank, p in enumerate(ranked, 1):
             is_planted = (p.member_a_id, p.member_b_id) in planted

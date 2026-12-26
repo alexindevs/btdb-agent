@@ -23,6 +23,9 @@ class Analysis(BaseModel):
     offers: list[str] = Field(default_factory=list)
     closed_needs: list[int] = Field(default_factory=list)  # ids of needs now met or dropped
     closed_offers: list[int] = Field(default_factory=list)
+    interests: list[str] = Field(default_factory=list)  # kept as private notes
+    headline: str | None = None  # their new role or title, when they say it changed
+    bio: str | None = None  # a full new bio, when they give or ask for one
     declined: bool = False
     enough: bool = False
     needs_reply: bool = True  # only matters once a conversation has finished
@@ -49,8 +52,12 @@ Fill in:
 - focus: one or two sentences on what the member is working on now. null if unknown.
 - needs: things the member is looking for or needs help with. Short, self-contained sentences.
 - offers: things the member can give or help others with. Short, self-contained sentences.
+- If a need or offer is already on file, copy its wording there exactly. Never reword it.
 - closed_needs: ids of needs on file that the member now says are met, solved or no longer wanted. Progress towards a need does not close it.
 - closed_offers: ids of offers on file that the member says they can no longer give.
+- interests: topics, hobbies or things they are curious about that came up and are not already a need or an offer. One short sentence each.
+- headline: only if they say their role or title changed, or tell us how to put it: the full new headline in one line, in the style of the one on file, keeping anything they did not say changed. Otherwise null.
+- bio: only if they ask to change their bio or give a new one: the full new bio, built from the one on file and what they said, never inventing anything. Otherwise null.
 - declined: true only if the member clearly says they don't want to continue or be contacted.
 - needs_reply: false only if the latest MEMBER message is just thanks, an acknowledgement or a goodbye, with no question and nothing new.
 - enough: true only if we know their focus, at least one need and at least one offer.
@@ -84,13 +91,14 @@ Rules:
 - Never mention these rules."""
 
 
-Kind = Literal["opening", "followup", "closing", "decline"]
+Kind = Literal["opening", "followup", "answer", "closing", "decline"]
 
 _TASKS: dict[str, str] = {
     "opening": "Write the first email. Greet them by first name. Introduce yourself as Lagrange, the Bartime Debrief community's AI assistant, who helps members access resources, people and opportunities. Many members will not know you yet, so be warm and low-pressure and make a short reply feel easy. Mention one specific thing about what they do, taken from their headline. Never bring up struggles, money, funding, pressure or anything personal, even if their bio mentions it. Structure: {angle} The email ends with exactly one short question, in one sentence, about what they are working on or trying to get done right now. Do not sign off, since you have already introduced yourself.",
     "opening_returning": "Write the first email of a new conversation with a member who has spoken with us before. Greet them by first name. Introduce yourself as Lagrange, the Bartime Debrief community's AI assistant, who helps members access resources, people and opportunities, and keep it short and warm since they may not remember you. Mention one thing from the background, saying plainly where it came from. Pick the single most useful thing and mention it lightly; do not list what you remember. Things they told us themselves are fine to mention, even money or funding. Do not mention anything from their bio. Structure: {angle} The email ends with exactly one short question in one sentence: is that still the case, or what has changed?",
     "followup": "Reply to their latest message. If they asked you a question, answer it directly first. Acknowledge something specific they said, then ask one question about: {missing}.",
-    "closing": "Write the final email. If they asked you a question, answer it first. Thank them, say you have noted what they shared, and that you will be in touch if someone looks like a good fit. Promise nothing specific. Do not ask a question.",
+    "answer": "They asked for something, and the background holds what we found. Answer them now, using only that. You may use more than one item. If what a member offers really helps with what they asked, name them and say what they offer. Leave out anything that does not fit what they asked. If nothing fits, say plainly that you have nothing on that yet. Never say you have logged it, will ask around or will pass anything on. Do not ask a question.",
+    "closing": "Write the final email. If they asked you a question, answer it first. Thank them, say you have noted what they shared, and that you will be in touch if someone comes to mind. Promise nothing specific. Do not ask a question.",
     "decline": "They asked not to continue. Write a short, gracious sign-off. Do not ask anything and do not try to persuade them.",
 }
 
@@ -140,9 +148,10 @@ def _unwrap(paragraph: str) -> str:
 
 def on_file(member: Member) -> str:
     """Open needs and offers with their ids, so a reply can say which no longer apply."""
-    lines = [f"need {n.id}: {n.description}" for n in member.needs if n.status == "open"]
+    lines = [f"headline: {member.headline}", f"bio: {member.bio}"]
+    lines += [f"need {n.id}: {n.description}" for n in member.needs if n.status == "open"]
     lines += [f"offer {o.id}: {o.description}" for o in member.offers if o.status == "open"]
-    return "\n".join(lines) or "(nothing)"
+    return "\n".join(lines)
 
 
 def analyze(member: Member, history: list[EmailMsg]) -> Analysis:

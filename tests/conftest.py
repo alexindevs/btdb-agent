@@ -17,6 +17,14 @@ def session():
 
 
 @pytest.fixture(autouse=True)
+def no_usage_log(monkeypatch):
+    """Tests never write to the real database."""
+    from app import llm
+
+    monkeypatch.setattr(llm, "_record", lambda *args, **kwargs: None)
+
+
+@pytest.fixture(autouse=True)
 def temporary_knowledge_base(tmp_path, monkeypatch):
     """Tests never touch the real knowledge base."""
     monkeypatch.setattr(settings, "knowledge_path", str(tmp_path / "chroma"))

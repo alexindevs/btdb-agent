@@ -15,6 +15,7 @@ from fastapi import FastAPI
 from app.config import settings
 from app.db import SessionLocal
 from app.digest import process_digest_replies, send_digests
+from app.inbound import process_inbound
 from app.intro_threads import process_intro_threads
 from app.intros import process_intro_replies
 from app.loop import check_in, tick
@@ -36,6 +37,8 @@ def poll_job() -> None:
             log.info("digest: %s", line)
         for line in process_intro_threads(session):
             log.info("introduction thread: %s", line)
+        for line in process_inbound(session):
+            log.info("inbound: %s", line)
 
 
 def matching_job() -> None:

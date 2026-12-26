@@ -30,6 +30,19 @@ class CloseReason(StrEnum):
     DECLINED = "declined"  # the member said no
     TURN_CAP = "turn_cap"  # hit the email limit without enough
     TIMEOUT = "timeout"  # no reply in time
+    ENDED = "ended"  # we ended it: unsafe, or they would not say who they were
+
+
+class LlmCall(Base, TimestampMixin):
+    """One request sent to a model provider, kept so we can see how much of a daily limit is used."""
+
+    __tablename__ = "llm_calls"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    model: Mapped[str]
+    outcome: Mapped[str]  # ok, rate_limited, not_found, rejected, error
+    prompt_tokens: Mapped[int | None]
+    completion_tokens: Mapped[int | None]
 
 
 class Member(Base, TimestampMixin):
@@ -43,6 +56,8 @@ class Member(Base, TimestampMixin):
     bio: Mapped[str] = mapped_column(Text)
     # Set when a member declines. start_thread refuses opted-out members.
     opted_out: Mapped[bool] = mapped_column(default=False, server_default="0")
+    # When they agreed to digests and check-ins, if they signed up by email. Seeded members: None.
+    consented_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
     @property
     def described(self) -> str:
@@ -101,12 +116,19 @@ class Offer(Base, TimestampMixin):
 
 
 class Thread(Base, TimestampMixin):
-    """One email conversation with one member. Plain state machine, see app/threads.py."""
+    """One email conversation with one member. Plain state machine, see app/threads.py.
+
+    kind "checkin": we wrote first. kind "inbound": they wrote to Lagrange. An
+    inbound thread has no member until we know who is writing; then it is theirs
+    like any other conversation.
+    """
 
     __tablename__ = "threads"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    member_id: Mapped[int] = mapped_column(ForeignKey("members.id"), index=True)
+    member_id: Mapped[int | None] = mapped_column(ForeignKey("members.id"), index=True)
+    kind: Mapped[str] = mapped_column(default="checkin", server_default="checkin")
+    sender: Mapped[str | None]  # inbound only: the address that wrote
     # Null until the opening email is sent. Replies are matched to a thread by
     # this, because they arrive from your main address, not the plus-address.
     gmail_thread_id: Mapped[str | None] = mapped_column(unique=True)
@@ -120,7 +142,7 @@ class Thread(Base, TimestampMixin):
     # Newest member message already handled, so a reply is never answered twice.
     last_processed_message_id: Mapped[str | None]
 
-    member: Mapped[Member] = relationship(back_populates="threads")
+    member: Mapped[Member | None] = relationship(back_populates="threads")
 
 
 class Match(Base, TimestampMixin):
@@ -174,6 +196,8 @@ class Match(Base, TimestampMixin):
     move_start: Mapped[str | None]
     move_side: Mapped[str | None]  # "a" or "b"; None if we couldn't tell who asked
     move_asked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # They said not to suggest this person again. Otherwise a no may come back later.
+    never_again: Mapped[bool] = mapped_column(default=False, server_default="0")
     reminded: Mapped[bool] = mapped_column(default=False, server_default="0")
 
     member_a: Mapped[Member] = relationship(foreign_keys=[member_a_id])

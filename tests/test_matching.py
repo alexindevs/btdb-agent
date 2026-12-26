@@ -128,3 +128,40 @@ def test_own_id_in_member_id_is_recovered_from_the_need_and_offer(session, monke
     wrong = matching.Candidate(member_id=me.id, need_id=me.needs[0].id, offer_id=other.offers[0].id, score=90, reason="r")
     monkeypatch.setattr(matching, "complete", lambda *a, **k: matching.Ranking(candidates=[wrong]))
     assert [c.member_id for c in matching.rank_member(me, matching.build_pool(session))] == [other.id]
+
+
+@pytest.fixture
+def declined(session):
+    """A declined pair, and a ranking of the same pair on a different need."""
+    a = make(session, "a", needs=["old need", "new need"], offers=["a offers"])
+    b = make(session, "b", offers=["old offer"], needs=["b needs"])
+    old = Match(member_a_id=a.id, member_b_id=b.id, need_id=a.needs[0].id, offer_id=b.offers[0].id,
+                score=90, reason="then", status="declined", a_answer=None, b_answer="no")
+    session.add(old)
+    session.commit()
+    again = ScoredPair(a.id, b.id, a.needs[1].id, b.offers[0].id, 85, "now")
+    return old, a, b, again
+
+
+def test_a_no_can_come_back_later_for_a_different_need(session, declined, monkeypatch):
+    old, a, b, again = declined
+    monkeypatch.setattr(matching.settings, "rematch_after_days", 0)
+    created = matching.persist_matches(session, [again], threshold=70, auto_approve=True)
+    assert created == [old] and session.query(Match).count() == 1
+    assert (old.status, old.need_id, old.score, old.reason, old.b_answer) == ("approved", a.needs[1].id, 85, "now", None)
+
+
+def test_a_no_does_not_come_back_for_the_same_need_or_too_soon_or_if_ruled_out(session, declined, monkeypatch):
+    old, a, b, again = declined
+    monkeypatch.setattr(matching.settings, "rematch_after_days", 0)
+    same = ScoredPair(a.id, b.id, a.needs[0].id, b.offers[0].id, 95, "same")
+    assert matching.persist_matches(session, [same], threshold=70, auto_approve=True) == []
+
+    monkeypatch.setattr(matching.settings, "rematch_after_days", 30)
+    assert matching.persist_matches(session, [again], threshold=70, auto_approve=True) == []
+
+    monkeypatch.setattr(matching.settings, "rematch_after_days", 0)
+    old.never_again = True
+    session.commit()
+    assert matching.persist_matches(session, [again], threshold=70, auto_approve=True) == []
+    assert old.status == "declined"

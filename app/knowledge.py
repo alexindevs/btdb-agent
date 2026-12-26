@@ -5,7 +5,10 @@ only ever be retrieved for that member. The rule lives here, in the queries, so
 no caller and no prompt can get around it.
 """
 
+import hashlib
+import math
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from functools import lru_cache
 
 import chromadb
@@ -70,6 +73,18 @@ def add_entry(
     _collection().upsert(ids=[id], documents=[text], metadatas=[metadata])
 
 
+def remember_interests(member_id: int, interests: list[str]) -> None:
+    """Keep what came up in conversation, private to the person who said it.
+
+    The id comes from the text, so saying the same thing again doesn't pile up.
+    """
+    for text in (i.strip() for i in interests):
+        if text:
+            digest = hashlib.sha1(text.lower().encode()).hexdigest()[:12]
+            add_entry(f"interest-{member_id}-{digest}", text, "interest", "private", "conversation",
+                      datetime.now(UTC).date().isoformat(), member_id)
+
+
 def _snippet(id: str, text: str, metadata: dict) -> Snippet:
     return Snippet(
         id=id,
@@ -118,6 +133,19 @@ def own_entries(recipient_id: int, limit: int | None = None) -> list[Snippet]:
 def public_entries_about(member_id: int) -> list[Snippet]:
     """What may be said about a member to someone else."""
     return _get({"$and": [{"member_id": member_id}, {"visibility": "public"}]})
+
+
+def closest_pair(needs: list[str], offers: list[str]) -> tuple[float, int, int]:
+    """(closeness, need index, offer index) for the closest wording. Local, no model."""
+    embed = _collection()._embedding_function
+
+    def unit(texts: list[str]) -> list[list[float]]:
+        return [[float(x) / math.hypot(*map(float, v)) for x in v] for v in embed(texts)]
+
+    wanted, given = unit(needs), unit(offers)
+    return max(
+        (math.sumprod(wanted[i], given[j]), i, j) for i in range(len(needs)) for j in range(len(offers))
+    )
 
 
 def delete_member_entries(member_id: int) -> None:

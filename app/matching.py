@@ -10,6 +10,7 @@ Matches are built from needs and offers only, never from private notes.
 
 import logging
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -17,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.llm import complete, report
-from app.models import Match, MatchStatus, Member, Need, Offer
+from app.models import DigestItem, Match, MatchStatus, Member, Need, Offer
 
 log = logging.getLogger(__name__)
 
@@ -125,11 +126,16 @@ def rank_member(me: Member, pool: Pool) -> list[Candidate]:
     return valid
 
 
-def rank_all(session: Session) -> list[ScoredPair]:
-    """Rank every eligible member. A pair seen from both sides keeps its higher score."""
+def rank_all(session: Session, only: set[int] | None = None) -> list[ScoredPair]:
+    """Rank every eligible member, or just those in `only` (still against everyone).
+
+    A pair seen from both sides keeps its higher score.
+    """
     pool = build_pool(session)
     best: dict[tuple[int, int], ScoredPair] = {}
     for me in pool.members.values():
+        if only is not None and me.id not in only:
+            continue
         try:
             candidates = rank_member(me, pool)
         except Exception:
@@ -143,26 +149,49 @@ def rank_all(session: Session) -> list[ScoredPair]:
     return sorted(best.values(), key=lambda p: p.score, reverse=True)
 
 
+def _may_return(old: Match, p: ScoredPair) -> bool:
+    """A declined or expired pair, not ruled out, after a while, for a different need or offer."""
+    return (
+        old.status in (MatchStatus.DECLINED, MatchStatus.EXPIRED)
+        and not old.never_again
+        and (old.need_id, old.offer_id) != (p.need_id, p.offer_id)
+        and datetime.now(UTC) - old.updated_at >= timedelta(days=settings.rematch_after_days)
+    )
+
+
+def _revive(session: Session, old: Match, p: ScoredPair, auto: bool) -> None:
+    """Start the pair over on the new need. What was offered before no longer counts."""
+    old.need_id, old.offer_id, old.score, old.reason = p.need_id, p.offer_id, p.score, p.reason
+    old.status = MatchStatus.APPROVED if auto else MatchStatus.PENDING
+    old.a_answer = old.b_answer = old.asked_at = old.waiting_on = old.proposed_by = None
+    old.meeting_time = old.meeting_start = old.meeting_mode = old.meeting_place = None
+    old.reminded = False
+    for item in session.scalars(select(DigestItem).where(DigestItem.match_id == old.id)):
+        item.response = "lapsed"  # so a new digest may offer them again
+
+
 def persist_matches(
     session: Session,
     ranked: list[ScoredPair],
     threshold: int | None = None,
     auto_approve: bool | None = None,
 ) -> list[Match]:
-    """Save pairs at or above the threshold that have no match row yet."""
+    """Save pairs at or above the threshold that have no match row yet.
+
+    A pair that said no, or never answered, may come back later (see _may_return)."""
     threshold = settings.match_score_threshold if threshold is None else threshold
     auto = settings.auto_approve if auto_approve is None else auto_approve
-    existing = set(session.execute(select(Match.member_a_id, Match.member_b_id)).all())
+    existing = {(m.member_a_id, m.member_b_id): m for m in session.scalars(select(Match))}
 
     created = []
     for p in ranked:  # best first, so we can stop at the first one below the line
         if p.score < threshold:
             break
-        if (p.member_a_id, p.member_b_id) in existing:
-            # Any existing row blocks the pair for good, including a declined or
-            # expired one. TODO (production): "no" may only mean bad timing. Allow a
-            # declined or expired pair again after a few months, or when one of them
-            # posts a new need the other can meet. Product call for William.
+        if old := existing.get((p.member_a_id, p.member_b_id)):
+            # One row per pair, ever. A no or an expiry may come back, for a different need.
+            if _may_return(old, p):
+                _revive(session, old, p, auto)
+                created.append(old)
             continue
         match = Match(
             member_a_id=p.member_a_id,

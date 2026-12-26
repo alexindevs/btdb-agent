@@ -59,10 +59,33 @@ def cancel_invite(event_id: str) -> None:
             raise
 
 
+def _length(event: dict) -> timedelta:
+    return datetime.fromisoformat(event["end"]["dateTime"]) - datetime.fromisoformat(event["start"]["dateTime"])
+
+
+def invite_minutes(event_id: str) -> int:
+    """How long the event is now, as Google has it."""
+    event = get_calendar().events().get(calendarId="primary", eventId=event_id).execute()
+    return int(_length(event).total_seconds() // 60)
+
+
+def resize_invite(event_id: str, minutes: int) -> None:
+    """Change how long the event runs, keeping its start, invite and Meet link."""
+    events = get_calendar().events()
+    event = events.get(calendarId="primary", eventId=event_id).execute()
+    ends = datetime.fromisoformat(event["start"]["dateTime"]) + timedelta(minutes=minutes)
+    body = {"end": {"dateTime": ends.isoformat(), "timeZone": settings.timezone}}
+    events.patch(calendarId="primary", eventId=event_id, body=body, sendUpdates="all").execute()
+
+
 def move_invite(event_id: str, start: str) -> None:
-    """Change the time of the same event, so the invite and Meet link stay."""
+    """Change the time of the same event, so the invite and Meet link stay.
+
+    It keeps whatever length the event has now, which may have been changed.
+    """
     begins = datetime.fromisoformat(start)
-    ends = begins + timedelta(minutes=settings.meeting_minutes)
+    event = get_calendar().events().get(calendarId="primary", eventId=event_id).execute()
+    ends = begins + _length(event)
     body = {
         "start": {"dateTime": begins.isoformat(), "timeZone": settings.timezone},
         "end": {"dateTime": ends.isoformat(), "timeZone": settings.timezone},

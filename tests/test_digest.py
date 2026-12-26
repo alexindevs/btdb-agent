@@ -127,10 +127,12 @@ def test_no_addresses_until_a_time_and_place_are_agreed(session, world):
 
     world.reply(sent["tola"], meeting(time="Tue 3pm", start="2026-12-22T15:00"), "r2")
     digest.process_digest_replies(session)
-    assert m.waiting_on == "a"  # asked online or in person first
+    # The times go on at once; the format is asked alongside and online is assumed.
+    assert m.waiting_on == "b" and "suggests Tue 3pm, online" in world.replies_sent[-1][1]
+    assert "online or in person" in world.replies_sent[-2][1]
     world.reply(sent["tola"], meeting(mode="online"), "r3")
     digest.process_digest_replies(session)
-    assert m.waiting_on == "b" and "suggests Tue 3pm, online" in world.replies_sent[-1][1]
+    assert m.waiting_on == "b" and m.meeting_mode == "online" and "noted" in world.replies_sent[-1][1]
 
     world.reply(sent["b"], meeting(time="Thu 5pm", start="2026-12-24T17:00"), "r2")  # a counter-proposal
     digest.process_digest_replies(session)
@@ -412,12 +414,13 @@ def test_times_given_early_are_kept_and_sent_on_when_the_other_says_yes(session,
     assert m.status == "sent" and m.meeting_time == "Tue 11am"
 
 
-def test_early_times_without_a_mode_ask_for_it(session, world):
+def test_early_times_without_a_mode_go_on_anyway_and_ask_for_it(session, world):
     m, sent = one_yes_with_times(session, world, time="any day 10-5")
     assert "online or in person" in world.replies_sent[-1][1]
     world.reply(sent["b"], reading((1, "yes")))
     digest.process_digest_replies(session)
-    assert m.waiting_on == "a" and "online or in person" in world.replies_sent[-1][1]
+    assert m.waiting_on == "b" and "suggests any day 10-5" in world.replies_sent[-1][1]
+    assert "online or in person" in world.replies_sent[-2][1]
 
 
 def test_times_offered_out_of_turn_are_used(session, world):

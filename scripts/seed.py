@@ -1,4 +1,4 @@
-"""Load 13 fake members with needs and offers. Safe to run repeatedly.
+"""Load 15 fake members with needs and offers. Safe to run repeatedly.
 
 Run:  uv run python -m scripts.seed
 
@@ -118,6 +118,33 @@ MEMBERS = [
             "writing the role and running interviews."
         ],
     },
+    # ---- AI: a founder and an investor ----------------------------------
+    {
+        "slug": "nkem",
+        "name": "Nkem Obi",
+        "headline": "Founder, AI startup building voice tools for Nigerian languages",
+        "bio": "Former linguist and data scientist. Has a working prototype that "
+        "transcribes customer calls in Yoruba, Hausa and Pidgin.",
+        "needs": [
+            "An engineer to build the web app around our speech model, as a hire or on contract.",
+            "Investors who understand AI products and can back a pre-seed round.",
+        ],
+        "offers": [
+            "Practical advice on building AI products: choosing models, keeping costs "
+            "down and testing whether the output is good enough."
+        ],
+    },
+    {
+        "slug": "tunde",
+        "name": "Tunde Adeleke",
+        "headline": "Investor in early-stage AI startups",
+        "bio": "Sold a data company and now invests in African founders building with AI.",
+        "needs": ["AI founders with a working product and a few real users to invest in."],
+        "offers": [
+            "Pre-seed cheques of $25-100k for AI software startups, and honest feedback "
+            "on what AI investors look for before they commit."
+        ],
+    },
     # ---- decoys: look related, are not a real fit ------------------------
     {
         "slug": "femi",
@@ -178,7 +205,7 @@ PROJECTS = {
     "segun": "Portfolio companies", "ifeoma": "Design case studies", "bola": "Talks on product",
     "femi": "Team hiring page", "emeka": "Bakery story", "yetunde": "Financial model templates",
     "hauwa": "Community playbook", "dayo": "Podcast episodes", "rotimi": "Founder contract guides",
-    "zainab": "Hiring guides",
+    "zainab": "Hiring guides", "nkem": "Speech demo", "tunde": "AI portfolio",
 }
 
 
@@ -187,6 +214,7 @@ PRONOUNS = {
     "tola": "she/her", "chidi": "he/him", "amaka": "she/her", "segun": "he/him", "ifeoma": "she/her",
     "bola": "she/her", "femi": "he/him", "emeka": "he/him", "yetunde": "she/her", "hauwa": "she/her",
     "dayo": "he/him", "rotimi": "he/him", "zainab": "she/her",
+    "nkem": "she/her", "tunde": "he/him",
 }
 
 

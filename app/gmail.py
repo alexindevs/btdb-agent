@@ -83,6 +83,10 @@ def _base_address(address: str) -> str:
     return f"{local.partition('+')[0]}@{domain}"
 
 
+# A thread the user has deleted from the mailbox keeps its id, with this in front.
+DELETED = "deleted:"
+
+
 def _check_recipient(to: str) -> None:
     if not settings.restrict_to_test_inbox:
         return
@@ -90,8 +94,24 @@ def _check_recipient(to: str) -> None:
         raise RuntimeError("TEST_INBOX is not set; refusing to send.")
     addresses = [address for _, address in getaddresses([to])]
     allowed = _base_address(settings.test_inbox)
-    if not addresses or any(_base_address(a) != allowed for a in addresses):
+    extra = {a.lower() for a in settings.extra_recipients}
+    if not addresses or any(_base_address(a) != allowed and a.lower() not in extra for a in addresses):
         raise RuntimeError(f"Refusing to send to {to}: not the test inbox.")
+
+
+def may_email(address: str) -> bool:
+    """Would the send guard let us write to this address?"""
+    try:
+        _check_recipient(address)
+        return True
+    except RuntimeError:
+        return False
+
+
+def search_threads(query: str, limit: int = 25) -> list[str]:
+    """Ids of the threads holding messages that match a Gmail search. No model."""
+    found = get_service().users().messages().list(userId="me", q=query, maxResults=limit).execute()
+    return list(dict.fromkeys(m["threadId"] for m in found.get("messages", [])))
 
 
 def strip_quoted(text: str) -> str:
@@ -135,7 +155,9 @@ def _parse(raw: dict) -> EmailMsg:
 
 
 def get_thread(thread_id: str) -> list[EmailMsg]:
-    """All messages in a thread, oldest first."""
+    """All messages in a thread, oldest first. A deleted thread has none."""
+    if thread_id.startswith(DELETED):
+        return []
     raw = get_service().users().threads().get(userId="me", id=thread_id, format="full").execute()
     return sorted((_parse(m) for m in raw["messages"]), key=lambda m: m.sent_at)
 

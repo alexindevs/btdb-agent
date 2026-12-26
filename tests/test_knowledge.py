@@ -5,7 +5,7 @@ import pytest
 from app import knowledge
 from app.knowledge import add_entry
 from app.loop import member_context
-from app.models import Member, Need
+from app.models import Member, Need, Thread, ThreadStatus
 
 ALICE, BOB = 1, 2
 
@@ -52,6 +52,7 @@ def test_deleting_a_member_removes_their_entries(filled):
 def test_email_background_is_short_and_keeps_the_newest(session):
     member = Member(name="Alice", email="a@x.com", headline="h", bio="b")
     member.needs = [Need(description=f"need {i}") for i in range(5)]
+    member.threads = [Thread(status=ThreadStatus.CLOSED)]  # recalled only once we have written to them
     session.add(member)
     session.commit()
     add_entry("n", "Savings are running out.", "admin_note", "private", "conversation", "2026-12-09", member.id)

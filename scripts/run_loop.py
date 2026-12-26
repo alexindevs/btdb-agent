@@ -17,6 +17,7 @@ import sys
 from sqlalchemy import select
 
 from app.db import SessionLocal
+from app.inbound import process_inbound
 from app.intros import process_intro_replies
 from app.loop import CannotStart, check_in, due_for_check_in, start_thread, tick
 from app.models import Member, Need, Offer, Thread
@@ -26,7 +27,7 @@ def show_status() -> None:
     with SessionLocal() as session:
         for t in session.scalars(select(Thread).order_by(Thread.id)):
             print(
-                f"thread {t.id} | {t.member.name} | {t.status} | turns={t.agent_turns}"
+                f"thread {t.id} | {t.member.name if t.member else t.sender} | {t.kind} | {t.status} | turns={t.agent_turns}"
                 f" | reason={t.close_reason} | gmail={t.gmail_thread_id}"
             )
         for m in session.scalars(select(Member).where(Member.opted_out)):
@@ -65,6 +66,7 @@ def main() -> None:
         else:
             results = tick(session, timeout_hours=args.timeout_hours)
             results += process_intro_replies(session, timeout_hours=args.timeout_hours)
+            results += process_inbound(session)
             print("\n".join(results) or "Nothing to do.")
 
 

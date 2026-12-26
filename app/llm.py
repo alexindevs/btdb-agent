@@ -10,6 +10,8 @@ from openai import BadRequestError, NotFoundError, OpenAI, RateLimitError
 from pydantic import BaseModel, ValidationError
 
 from app.config import settings
+from app.db import SessionLocal
+from app.models import LlmCall
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +48,23 @@ def _wait_seconds(error: Exception) -> float:
     return 60
 
 
+def _record(model: str, outcome: str, usage=None) -> None:
+    """Count one request. Never lets a bookkeeping failure stop an email."""
+    try:
+        with SessionLocal() as session:
+            session.add(
+                LlmCall(
+                    model=model,
+                    outcome=outcome,
+                    prompt_tokens=getattr(usage, "prompt_tokens", None),
+                    completion_tokens=getattr(usage, "completion_tokens", None),
+                )
+            )
+            session.commit()
+    except Exception:
+        log.warning("Could not record a model request", exc_info=True)
+
+
 def _create(**request):
     """One chat call on the first model that isn't limited: LLM_MODEL, then the fallbacks."""
     models = list(dict.fromkeys(m for m in [settings.llm_model, *settings.llm_fallback_models] if m))
@@ -56,10 +75,18 @@ def _create(**request):
         try:
             response = client.chat.completions.create(model=model, **request)
         except (RateLimitError, NotFoundError) as error:
+            _record(model, "not_found" if isinstance(error, NotFoundError) else "rate_limited")
             wait = 3600 if isinstance(error, NotFoundError) else _wait_seconds(error)
             _limited[model] = datetime.now(UTC) + timedelta(seconds=wait)
             log.warning("%s is unavailable for %.0fs; trying the next model", model, wait)
             continue
+        except BadRequestError:
+            _record(model, "rejected")
+            raise
+        except Exception:
+            _record(model, "error")
+            raise
+        _record(model, "ok", getattr(response, "usage", None))
         _strip_thinking(response)
         return response
     until = min((_limited[m] for m in models if m in _limited), default=now + timedelta(minutes=1))
